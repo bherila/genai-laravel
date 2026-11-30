@@ -20,7 +20,7 @@
         }
     ],
     "require": {
-        "bherila/mcp-laravel-bridge": "^0.6.0",
+        "bherila/mcp-laravel-bridge": "^0.7.0",
         "php": "^8.4",
         "illuminate/contracts": "^13",
         "illuminate/database": "^13",
@@ -29,7 +29,7 @@
         "illuminate/http": "^13",
         "illuminate/routing": "^13",
         "opis/json-schema": "^2.6",
-        "mcp/sdk": "^0.9.0"
+        "mcp/sdk": "^0.10.0"
     },
     "require-dev": {
         "dompdf/dompdf": "^3",

@@ -7,10 +7,10 @@ use Bherila\McpLaravelBridge\Mcp\CredentialSessionNamespace;
 use Bherila\McpLaravelBridge\Mcp\ReflectedInputSchemaFactory;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Http\Request;
-use Mcp\Capability\Registry;
-use Mcp\Capability\Registry\ReferenceHandler;
 use Mcp\Schema\ToolAnnotations;
-use Mcp\Server;
+use Mcp\Server\Capability\Registry;
+use Mcp\Server\Capability\Registry\ReferenceHandler;
+use Mcp\Server\Server;
 use Mcp\Server\Session\Psr16SessionStore;
 use Psr\Log\NullLogger;
 

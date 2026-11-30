@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.0 — 2026-11-30
+
+- Require MCP PHP SDK `^0.10.0` and MCP Laravel Bridge `^0.7.0`. This is an
+  opt-in minor: the 0.3 line keeps SDK 0.9 and bridge 0.6, and a host adopts
+  all three together. SDK imports move to the split namespaces
+  (`Mcp\Server\Server`, `Mcp\Server\Capability\*`, `Mcp\Server\Exception\*`).
+- JSON-RPC batches sent to the standalone MCP endpoint get HTTP 400 with a
+  `-32600` error from the bridge edge, before authentication or any tool runs.
+  SDK 0.10 removed batch support.
+- The standalone endpoint passes the credential's principal to the SDK, which
+  binds each protocol session to the credential that opened it. This adds to
+  the per-credential session-store prefix. Sessions opened before the upgrade
+  get 404, and clients open new ones; durable leases are unaffected.
+- No tool, schema, mailbox, REST or provider behavior changes.
+
 ## 0.3.3 — 2026-11-16
 
 - `AnthropicClient` serves `ToolChoice::any()` and `ToolChoice::tool()` on models

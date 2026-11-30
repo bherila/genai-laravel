@@ -148,6 +148,47 @@ final class McpHttpHardeningTest extends TestCase
         $this->assertSame(McpRequestStatus::Leased, $pending->status());
     }
 
+    public function test_a_json_rpc_batch_is_refused_before_authentication(): void
+    {
+        $mailbox = $this->mailbox();
+        $this->resolver->context = new ExecutionContext('worker', [$mailbox->id], ['genai:work']);
+        $pending = GenAiRequest::with($this->app->make(McpClientFactory::class)->forMailbox($mailbox))->prompt('Hi')->enqueue();
+        $call = ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => [
+            'name' => 'claim_genai_request', 'arguments' => new \stdClass,
+        ]];
+
+        $response = $this->call('POST', '/genai/mcp', server: [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_ACCEPT' => 'application/json, text/event-stream',
+            'HTTP_AUTHORIZATION' => 'Bearer test-token',
+            'HTTP_MCP_PROTOCOL_VERSION' => '2025-03-26',
+        ], content: json_encode([$call, $call], JSON_THROW_ON_ERROR));
+
+        $response->assertStatus(400)->assertJsonPath('error.code', -32600)->assertJsonPath('id', null);
+        $this->assertSame(0, $this->resolver->resolveCalls);
+        $this->assertSame(McpRequestStatus::Pending, $pending->status());
+    }
+
+    public function test_a_protocol_session_serves_only_the_credential_that_opened_it(): void
+    {
+        $mailbox = $this->mailbox();
+        $this->resolver->context = new ExecutionContext('reader', [$mailbox->id], ['genai:read']);
+        $headers = ['Accept' => 'application/json, text/event-stream', 'Authorization' => 'Bearer first-token'];
+        $initialize = $this->postJson('/genai/mcp', [
+            'jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize',
+            'params' => ['protocolVersion' => '2025-11-25', 'capabilities' => [], 'clientInfo' => ['name' => 'test', 'version' => '1']],
+        ], $headers)->assertOk();
+        $headers['Mcp-Session-Id'] = (string) $initialize->headers->get('Mcp-Session-Id');
+        $headers['Mcp-Protocol-Version'] = '2025-11-25';
+        $list = ['jsonrpc' => '2.0', 'id' => 2, 'method' => 'tools/list'];
+
+        $this->postJson('/genai/mcp', $list, $headers)->assertOk();
+        $other = $this->postJson('/genai/mcp', $list, ['Authorization' => 'Bearer second-token'] + $headers);
+
+        $other->assertNotFound();
+        $this->assertStringNotContainsString('genai_queue_status', (string) $other->getContent());
+    }
+
     public function test_invalid_token_floods_are_limited_before_token_lookup_on_both_stacks(): void
     {
         config(['genai.mcp.rest.preauth_requests_per_minute' => 2, 'genai.mcp.rest.requests_per_minute' => 100]);

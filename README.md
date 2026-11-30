@@ -8,7 +8,7 @@ subscription client through MCP/REST.
 
 - PHP 8.4+
 - Laravel 13
-- MCP PHP SDK 0.9 and MCP Laravel Bridge 0.6 (runtime dependencies; genai-laravel 0.3+)
+- MCP PHP SDK 0.10 and MCP Laravel Bridge 0.7 (runtime dependencies; genai-laravel 0.4+)
 
 Laravel 13 ships a first-party AI SDK (`laravel/ai`) covering text generation
 across the same providers. This package stays focused on what that abstraction
@@ -890,7 +890,11 @@ before provisioning users because client authentication surfaces evolve.
 The standalone Streamable HTTP endpoint defaults to `/genai/mcp`. It uses the
 official PHP MCP SDK through `bherila/mcp-laravel-bridge`, keeps protocol
 sessions separate from durable leases, enforces independent Host and exact
-Origin policy, and exposes:
+Origin policy, and exposes the tools below. Protocol sessions live in the
+application cache under a per-credential prefix and are bound to the credential
+that opened them; any other credential gets 404. JSON-RPC batches get HTTP 400
+with a `-32600` error before authentication, so send one message per POST.
+The tools are:
 
 - `genai_queue_status`
 - `claim_genai_request`
@@ -999,6 +1003,26 @@ repository because no user account credentials are available to its test suite.
 | Auto DOC/DOCX → PDF (with phpword + dompdf) | ✅ | n/a | ✅ |
 | Auto XLSX/XLS/ODS/CSV → text (with phpspreadsheet) | ✅ | n/a | ✅ |
 
+## Adopting 0.4: MCP SDK 0.10
+
+The 0.4 line requires `bherila/mcp-laravel-bridge:^0.7.0` and `mcp/sdk:^0.10.0`,
+the SDK release that splits its namespaces into `Mcp\Server`, `Mcp\Client` and
+`Mcp\Schema` and removes JSON-RPC batches. The 0.3 line keeps SDK 0.9 and bridge
+0.6. Adopt the three together:
+
+```bash
+composer require bherila/genai-laravel:^0.4 bherila/mcp-laravel-bridge:^0.7 mcp/sdk:^0.10
+```
+
+- A host that registers `GenAiMcpToolCatalog` in its own server updates its SDK
+  imports, for example `Mcp\Server` to `Mcp\Server\Server` and
+  `Mcp\Capability\Registry` to `Mcp\Server\Capability\Registry`.
+- A client that sent JSON-RPC batches to `/genai/mcp` gets HTTP 400 and must
+  send each message on its own.
+- Protocol sessions opened before the upgrade get 404. Clients open new ones.
+  Durable leases are unaffected.
+- Tool names, schemas, mailbox behavior and the REST API are unchanged.
+
 ## Adopting 0.3: bridge schema correctness
 
 The 0.3 line explicitly requires `bherila/mcp-laravel-bridge:^0.6.0`, retaining
@@ -1023,8 +1047,8 @@ the stored payload and idempotency hashes are unchanged. Actual standalone MCP
 lifecycle outputs are validated
 against advertised schemas through the bridge's local-only validator; private
 host delivery metadata stays out of MCP content. The supported SDK 0.9 range
-is audited in highest/lowest compatibility lanes. SDK 0.10 and bridge local
-fragment relocation remain separate migrations. Bridge's numeric-name and
+is audited in highest/lowest compatibility lanes. SDK 0.10 arrived in 0.4; bridge
+local fragment relocation remains a separate migration. Bridge's numeric-name and
 inline-anchor limitations are tracked in [bridge #37](https://github.com/bherila/mcp-laravel-bridge/issues/37);
 review generated-document snapshots if the host uses those shapes.
 
