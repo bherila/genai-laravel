@@ -6,6 +6,7 @@ use Bherila\GenAiLaravel\Mcp\GenAiMcpServerFactory;
 use Bherila\McpLaravelBridge\Http\McpHttpPolicy;
 use Bherila\McpLaravelBridge\Http\SdkMiddlewareProfile;
 use Bherila\McpLaravelBridge\Http\StreamableHttpResponder;
+use Bherila\McpLaravelBridge\Mcp\CredentialSessionNamespace;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -24,6 +25,9 @@ final readonly class StandaloneMcpController
             $this->servers->make($request),
             SdkMiddlewareProfile::forHardenedLaravelEdge(),
             $this->policy->maxRequestBodyBytes,
+            // SDK 0.10 binds each protocol session to this principal, on top of the
+            // credential-prefixed session store the server factory configures.
+            CredentialSessionNamespace::principal($request),
         );
     }
 }

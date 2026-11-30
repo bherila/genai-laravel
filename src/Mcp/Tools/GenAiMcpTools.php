@@ -7,8 +7,8 @@ use Bherila\GenAiLaravel\Mcp\ExecutionContext;
 use Bherila\GenAiLaravel\Mcp\McpQueueService;
 use Bherila\McpLaravelBridge\Mcp\RequestArguments;
 use Illuminate\Http\Request;
-use Mcp\Capability\Attribute\Schema;
-use Mcp\Exception\ToolCallException;
+use Mcp\Server\Capability\Attribute\Schema;
+use Mcp\Server\Exception\ToolCallException;
 use Mcp\Server\RequestContext;
 
 final readonly class GenAiMcpTools
