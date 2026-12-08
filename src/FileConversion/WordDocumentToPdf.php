@@ -159,7 +159,7 @@ final class WordDocumentToPdf
         $previousTempDir = Settings::getTempDir();
         $previousZipClass = Settings::getZipClass();
         $previousEscaping = Settings::isOutputEscapingEnabled();
-        $previousFont = [Settings::getDefaultFontName(), Settings::getDefaultFontSize(), Settings::getDefaultFontColor()];
+        $previousFont = PhpWordFontDefaults::current();
         $msDocPictures = [];
 
         try {
@@ -194,7 +194,7 @@ final class WordDocumentToPdf
             Settings::setOutputEscapingEnabled(true);
             // A Word2007 document's default font goes into these process-wide
             // settings, so each conversion starts from PhpWord's own.
-            self::setDefaultFont(Settings::DEFAULT_FONT_NAME, Settings::DEFAULT_FONT_SIZE, Settings::DEFAULT_FONT_COLOR);
+            PhpWordFontDefaults::restore(PhpWordFontDefaults::phpWordDefaults());
 
             $msDocFilesBefore = $readerName === 'MsDoc' ? self::msDocTempFiles() : [];
             try {
@@ -259,7 +259,7 @@ final class WordDocumentToPdf
             Settings::setTempDir($previousTempDir);
             Settings::setZipClass($previousZipClass);
             Settings::setOutputEscapingEnabled($previousEscaping);
-            self::setDefaultFont(...$previousFont);
+            PhpWordFontDefaults::restore($previousFont);
             Style::resetStyles();
             Media::resetElements();
             TempDirectory::remove($workDir);
@@ -314,13 +314,6 @@ final class WordDocumentToPdf
     private static function msDocTempFiles(): array
     {
         return glob(rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.'PHPWord_MsDoc*') ?: [];
-    }
-
-    private static function setDefaultFont(string $name, int|float $size, string $color): void
-    {
-        Settings::setDefaultFontName($name);
-        Settings::setDefaultFontSize($size);
-        Settings::setDefaultFontColor($color);
     }
 
     /**

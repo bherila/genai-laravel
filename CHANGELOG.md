@@ -73,14 +73,17 @@
   characters. PhpWord's output escaping, off by default, is turned on for the
   conversion and then restored, so the text of an `.odt` or `.rtf` can no
   longer carry tags either; text reads as before.
-- Security: a `.docx`'s default font colour (`w:docDefaults`), which PhpWord
-  keeps in its process-wide `Settings` and copies unescaped into the `<style>`
-  element of its HTML, must be six hex digits (black otherwise), and the
-  default font name is cleaned too. A document could put markup into its own
-  PDF and, because the setting outlived the conversion, into every later
-  conversion in the same process. Each conversion now starts from PhpWord's
-  default font and restores the process's afterwards, and PhpWord's style and
-  media registries are emptied after it.
+- Security: a `.docx`'s default font (`w:docDefaults`), which PhpWord keeps in
+  its process-wide `Settings` and copies into the `<style>` element of its
+  HTML, is cleaned: the colour (PhpWord 1.4 and later, written unescaped) must
+  be six hex digits (black otherwise), and the name (written unescaped before
+  PhpWord 1.2) loses the characters that could end the declaration or the
+  element. A document could put markup into its own PDF and, because the
+  setting outlived the conversion, into every later conversion in the same
+  process. Each conversion now starts from PhpWord's default font and restores
+  the process's afterwards, and PhpWord's style and media registries are
+  emptied after it. This works across the whole supported PhpWord range,
+  including releases that have no default colour.
 - A `.doc` whose reading fails part way (for example on a picture PhpWord
   rejects) no longer leaves the `PHPWord_MsDoc*` files it had already written:
   those that appeared while it was being read are deleted, and the error no

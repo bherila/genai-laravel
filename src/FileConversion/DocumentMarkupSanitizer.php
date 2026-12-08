@@ -66,14 +66,40 @@ final class DocumentMarkupSanitizer
             self::visit($style, $readerName, $seen);
         }
 
-        if (preg_match('/^[0-9A-Fa-f]{6}$/D', Settings::getDefaultFontColor()) !== 1) {
-            Settings::setDefaultFontColor(Settings::DEFAULT_FONT_COLOR);
-        }
-        $fontName = self::neutralise(Settings::getDefaultFontName());
-        Settings::setDefaultFontName(trim($fontName) !== '' ? $fontName : Settings::DEFAULT_FONT_NAME);
+        self::cleanDefaultFont();
 
         $docInfo = $phpWord->getDocInfo();
         $docInfo->setTitle(self::neutralise((string) $docInfo->getTitle()));
+    }
+
+    /**
+     * PhpWord's process-wide default font, which the Word2007 reader takes
+     * from the document. The writer copies the name into its `<style>`
+     * element unescaped before PhpWord 1.2 (and HTML-escaped from 1.2, which
+     * does not stop `}` there), and from 1.4 the colour too, unescaped.
+     */
+    private static function cleanDefaultFont(): void
+    {
+        $current = PhpWordFontDefaults::current();
+        $defaults = PhpWordFontDefaults::phpWordDefaults();
+        $clean = [];
+
+        if (array_key_exists(PhpWordFontDefaults::COLOR, $current)) {
+            $colour = $current[PhpWordFontDefaults::COLOR];
+            $clean[PhpWordFontDefaults::COLOR] = is_string($colour) && preg_match('/^[0-9A-Fa-f]{6}$/D', $colour) === 1
+                ? $colour
+                : $defaults[PhpWordFontDefaults::COLOR];
+        }
+
+        $name = self::neutralise((string) ($current[PhpWordFontDefaults::NAME] ?? ''));
+        $clean[PhpWordFontDefaults::NAME] = trim($name) !== '' ? $name : $defaults[PhpWordFontDefaults::NAME];
+
+        $size = $current[PhpWordFontDefaults::SIZE] ?? null;
+        if (! (is_int($size) || is_float($size)) || $size <= 0) {
+            $clean[PhpWordFontDefaults::SIZE] = $defaults[PhpWordFontDefaults::SIZE];
+        }
+
+        PhpWordFontDefaults::restore($clean);
     }
 
     /**
