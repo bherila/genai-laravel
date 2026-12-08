@@ -38,10 +38,29 @@
   `WordDocumentToPdf::isAvailable()` is false and `convert()` refuses.
   `Settings::setPdfRendererName()` and `setPdfRendererPath()` are no longer
   changed.
+- Security: a document's `@font-face` installs nothing. The same unescaped
+  HTML let a style colour declare a font from a `data:` URI, which Dompdf
+  installed in its own package directory (`lib/fonts`, with an
+  `installed-fonts.json` entry) and in a process-wide cache, so every later
+  render, in any process, drew that family with the document's glyphs, and
+  each such document took more disk. Dompdf's font directory and font cache
+  are also the conversion's own now; the fonts Dompdf ships are still used.
 - Each conversion runs in a fresh private temp directory, removed afterwards.
   PhpWord's temp dir (`Settings::setTempDir()`) points into it for the
-  duration and is then restored, so the `word/media` folders and MsDoc picture
-  files PhpWord used to leave in the system temp dir are gone with it.
+  duration and is then restored, so the `word/media` folders PhpWord used to
+  leave in the system temp dir are gone with it. PhpWord's MsDoc reader writes
+  a `.doc`'s pictures to the system temp dir whatever that setting says; the
+  `PHPWord_MsDoc*` files that appear during a `.doc` conversion are deleted
+  afterwards, and files that were already there are left alone.
+- PhpWord reads the document with ext-zip, the library the archive was checked
+  with, even when the host chose PclZip (`Settings::setZipClass()`); the host's
+  choice is restored afterwards.
+- A conversion error no longer names the conversion's temp directory (the
+  chained previous exception still has the library's original message).
+- PhpWord's temp dir and ZIP backend are process-wide settings, so
+  conversions must not interleave within one process: under Octane or Swoole
+  coroutines, or Fibers, convert through `IsolatedConverter`, which gives each
+  conversion a child process.
 - New `WordArchiveSanitizer` (`withoutExternalRelationships()` for bytes,
   `sanitizeFile()` in place, `assertSafeArchive()` and `isUnsafeEntryName()`),
   for hosts that hand a document to PhpWord themselves. ODT, RTF and DOC keep

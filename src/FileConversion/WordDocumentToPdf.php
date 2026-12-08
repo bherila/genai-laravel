@@ -27,12 +27,21 @@ use SplFileInfo;
  * the client falls back to the standard upfront error. PhpWord can also render
  * through mpdf or TCPDF, but they are never used here: PhpWord's intermediate
  * HTML can carry markup the document smuggled into it, and those renderers
- * fetch the URLs it names. Dompdf runs with remote loading off and a chroot of
- * its own (HardenedDomPdfWriter).
+ * fetch the URLs it names. Dompdf runs with remote loading off, and with a
+ * chroot, font directory and font cache of its own (HardenedDomPdfWriter).
  *
  * Each conversion runs in a fresh private directory that is removed
  * afterwards. PhpWord's temp dir points into it for the duration, so the
- * images it extracts, and the MsDoc reader's picture files, stay in it.
+ * images it extracts stay in it. PhpWord's MsDoc reader ignores that setting
+ * and writes a `.doc`'s pictures to the system temp dir as `PHPWord_MsDoc*`;
+ * the ones that appear during a `.doc` conversion are deleted afterwards.
+ *
+ * Not safe to run concurrently within one process. PhpWord's temp dir and ZIP
+ * backend are process-wide static settings, set for the duration of a
+ * conversion and then restored, so two conversions interleaved in one process
+ * (Octane or Swoole coroutines, Fibers) would see each other's settings.
+ * Convert through IsolatedConverter there: each conversion runs in a child
+ * process of its own.
  */
 final class WordDocumentToPdf
 {
@@ -140,6 +149,8 @@ final class WordDocumentToPdf
         $inputTmp = $workDir.'/input';
         $outputTmp = $workDir.'/output.pdf';
         $previousTempDir = Settings::getTempDir();
+        $previousZipClass = Settings::getZipClass();
+        $msDocFilesBefore = $readerName === 'MsDoc' ? self::msDocTempFiles() : null;
 
         try {
             if (file_put_contents($inputTmp, $bytes) === false) {
@@ -163,13 +174,17 @@ final class WordDocumentToPdf
             $phpWordTemp = self::makeSubdirectory($workDir, 'phpword');
             $chroot = self::makeSubdirectory($workDir, 'chroot');
             $rendererTemp = self::makeSubdirectory($workDir, 'dompdf');
+            $fontDir = self::makeSubdirectory($workDir, 'fonts');
             Settings::setTempDir($phpWordTemp);
+            // The archive was checked with ext-zip; PhpWord reads it with the
+            // same library, not with the PclZip fallback a host may have set.
+            Settings::setZipClass(Settings::ZIPARCHIVE);
 
             try {
                 $phpWord = IOFactory::load($inputTmp, $readerName);
             } catch (\Throwable $e) {
                 throw new GenAiFatalException(
-                    'WordDocumentToPdf: failed to read document — '.$e->getMessage(),
+                    'WordDocumentToPdf: failed to read document — '.self::withoutPath($e->getMessage(), $workDir),
                     0,
                     $e,
                 );
@@ -181,10 +196,10 @@ final class WordDocumentToPdf
             self::assertBudgetRemaining($deadline, $limits, 'reading the document');
 
             try {
-                (new HardenedDomPdfWriter($phpWord, $chroot, $rendererTemp))->save($outputTmp);
+                (new HardenedDomPdfWriter($phpWord, $chroot, $rendererTemp, $fontDir))->save($outputTmp);
             } catch (\Throwable $e) {
                 throw new GenAiFatalException(
-                    'WordDocumentToPdf: failed to render PDF — '.$e->getMessage(),
+                    'WordDocumentToPdf: failed to render PDF — '.self::withoutPath($e->getMessage(), $workDir),
                     0,
                     $e,
                 );
@@ -212,8 +227,36 @@ final class WordDocumentToPdf
             return base64_encode($pdfBytes);
         } finally {
             Settings::setTempDir($previousTempDir);
+            Settings::setZipClass($previousZipClass);
             self::removeDirectory($workDir);
+            if ($msDocFilesBefore !== null) {
+                foreach (array_diff(self::msDocTempFiles(), $msDocFilesBefore) as $leaked) {
+                    @unlink($leaked);
+                }
+            }
         }
+    }
+
+    /**
+     * The picture files PhpWord's MsDoc reader has left in the system temp
+     * dir. It names them with tempnam() there whatever PhpWord's own temp dir
+     * is set to, and never deletes them.
+     *
+     * @return list<string>
+     */
+    private static function msDocTempFiles(): array
+    {
+        return glob(rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.'PHPWord_MsDoc*') ?: [];
+    }
+
+    /**
+     * A library's message with this conversion's private directory taken
+     * out, so a caller that shows or logs it does not learn the server's
+     * temp paths.
+     */
+    private static function withoutPath(string $message, string $workDir): string
+    {
+        return str_replace([$workDir, (string) realpath($workDir)], '<conversion dir>', $message);
     }
 
     /**

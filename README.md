@@ -622,7 +622,10 @@ back to a clear `GenAiFatalException` telling the caller what to install.
   URLs a document can smuggle into the HTML PhpWord renders. Before PhpWord
   reads a `.docx`, every external relationship is removed (an external image
   would otherwise be fetched by the server, or read from its disk), and a
-  `.docx` or `.odt` whose archive cannot be checked is refused.
+  `.docx` or `.odt` whose archive cannot be checked is refused. A Word
+  conversion sets PhpWord's process-wide temp dir and ZIP backend while it
+  runs, so do not interleave conversions in one process (Octane or Swoole
+  coroutines): use `IsolatedConverter` there.
 - 📊 Spreadsheet → text requires `phpoffice/phpspreadsheet`. Install with
   `composer require phpoffice/phpspreadsheet`.
 

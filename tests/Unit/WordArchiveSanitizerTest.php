@@ -5,6 +5,7 @@ namespace Bherila\GenAiLaravel\Tests\Unit;
 use Bherila\GenAiLaravel\Clients\GeminiClient;
 use Bherila\GenAiLaravel\Exceptions\GenAiFatalException;
 use Bherila\GenAiLaravel\FileConversion\ConversionLimits;
+use Bherila\GenAiLaravel\FileConversion\DocumentFontsRefusedMetrics;
 use Bherila\GenAiLaravel\FileConversion\HardenedDomPdfWriter;
 use Bherila\GenAiLaravel\FileConversion\WordArchiveSanitizer;
 use Bherila\GenAiLaravel\FileConversion\WordDocumentToPdf;
@@ -307,12 +308,75 @@ class WordArchiveSanitizerTest extends TestCase
     public function test_the_renderer_may_load_only_data_uris_inside_an_empty_chroot(): void
     {
         $chroot = sys_get_temp_dir();
-        $options = HardenedDomPdfWriter::options($chroot, sys_get_temp_dir());
+        $options = HardenedDomPdfWriter::options($chroot, sys_get_temp_dir(), '/conversion/fonts');
 
         $this->assertFalse($options->getIsRemoteEnabled());
         $this->assertFalse($options->getIsPhpEnabled());
         $this->assertSame(['data://'], array_keys($options->getAllowedProtocols()));
         $this->assertSame([realpath($chroot)], $options->getChroot());
+        $this->assertSame('/conversion/fonts', $options->getFontDir());
+        $this->assertSame('/conversion/fonts', $options->getFontCache());
+    }
+
+    /**
+     * The renderer PhpWord's save() builds is the hardened one. PhpWord 1.x
+     * builds it through createExternalWriterInstance(), so this is what the
+     * override has to replace.
+     */
+    public function test_the_writer_builds_its_renderer_with_the_hardened_options(): void
+    {
+        $writer = new HardenedDomPdfWriter(new PhpWord, sys_get_temp_dir(), sys_get_temp_dir(), '/conversion/fonts');
+
+        $renderer = (new \ReflectionMethod($writer, 'createExternalWriterInstance'))->invoke($writer);
+
+        $this->assertInstanceOf(Dompdf::class, $renderer);
+        $this->assertSame('/conversion/fonts', $renderer->getOptions()->getFontDir());
+        $this->assertSame('/conversion/fonts', $renderer->getOptions()->getFontCache());
+        $this->assertFalse($renderer->getOptions()->getIsRemoteEnabled());
+        $this->assertSame(['data://'], array_keys($renderer->getOptions()->getAllowedProtocols()));
+        $this->assertSame([sys_get_temp_dir()], $renderer->getOptions()->getChroot());
+        $this->assertInstanceOf(DocumentFontsRefusedMetrics::class, $renderer->getFontMetrics());
+        $this->assertInstanceOf(DocumentFontsRefusedMetrics::class, $renderer->getCss()->getFontMetrics());
+    }
+
+    /**
+     * A style colour can close its CSS rule in PhpWord's HTML and declare an
+     * `@font-face` from a `data:` URI. Dompdf installs such a font in its font
+     * directory and records it in `installed-fonts.json`; in its own package
+     * directory, every later render in any process would use it for that
+     * family.
+     */
+    public function test_a_font_a_document_declares_is_never_installed_for_later_conversions(): void
+    {
+        $bundledFonts = dirname((string) (new \ReflectionClass(Dompdf::class))->getFileName(), 2).'/lib/fonts';
+        $before = scandir($bundledFonts) ?: [];
+        $font = (string) file_get_contents($bundledFonts.'/DejaVuSansMono.ttf');
+
+        try {
+            $word = new PhpWord;
+            $word->addFontStyle('Smuggled', ['color' => 'FF0000']);
+            $word->addSection()->addText('A letter in a smuggled font.', 'Smuggled');
+            $crafted = $this->withArchive($this->save($word), function (ZipArchive $zip) use ($font): void {
+                $css = "000000}@font-face{font-family:'arial';src:url(data:font/ttf;base64,".base64_encode($font).") format('truetype')}.x{color:#000000";
+                $styles = (string) $zip->getFromName('word/styles.xml');
+                $this->assertStringContainsString('<w:color w:val="FF0000"/>', $styles);
+                $zip->addFromString('word/styles.xml', str_replace('<w:color w:val="FF0000"/>', '<w:color w:val="'.htmlspecialchars($css, ENT_QUOTES | ENT_XML1).'"/>', $styles));
+            });
+
+            $craftedPdf = (string) base64_decode(WordDocumentToPdf::convert(base64_encode($crafted), self::DOCX_MIME), true);
+            $this->assertSame($before, scandir($bundledFonts) ?: [], 'Nothing was written to dompdf\'s own font directory.');
+            $this->assertStringStartsWith('%PDF-', $craftedPdf);
+            $this->assertStringNotContainsString('DejaVuSansMono', $craftedPdf, 'The document\'s own font was not used.');
+
+            $plain = new PhpWord;
+            $plain->addSection()->addText('A letter in the default font.');
+            $cleanPdf = (string) base64_decode(WordDocumentToPdf::convert(base64_encode($this->save($plain)), self::DOCX_MIME), true);
+            $this->assertStringNotContainsString('DejaVuSansMono', $cleanPdf, 'A later conversion still renders with the default font.');
+        } finally {
+            foreach (array_diff(scandir($bundledFonts) ?: [], $before) as $planted) {
+                @unlink($bundledFonts.'/'.$planted);
+            }
+        }
     }
 
     /**
@@ -337,6 +401,76 @@ class WordArchiveSanitizerTest extends TestCase
     }
 
     // ── Temp files ───────────────────────────────────────────────────────────
+
+    /**
+     * PhpWord's MsDoc reader writes a `.doc`'s pictures to the system temp
+     * dir with tempnam() whatever its own temp dir is, and never removes them.
+     * The fixture is a Word 97 `.doc` with one inline JPEG.
+     */
+    public function test_a_doc_conversion_leaves_no_picture_files_and_spares_other_ones(): void
+    {
+        $pattern = sys_get_temp_dir().'/PHPWord_MsDoc*';
+        $unrelated = sys_get_temp_dir().'/PHPWord_MsDoc_unrelated_'.bin2hex(random_bytes(4));
+        file_put_contents($unrelated, 'not ours');
+        $before = glob($pattern) ?: [];
+
+        try {
+            $doc = (string) file_get_contents(__DIR__.'/../fixtures/picture.doc');
+            $pdf = (string) base64_decode(@WordDocumentToPdf::convert(base64_encode($doc), 'application/msword'), true);
+
+            $this->assertSame(1, $this->imageCount($pdf), 'The picture is drawn.');
+            $this->assertSame($before, glob($pattern) ?: [], 'No picture file is left behind.');
+            $this->assertFileExists($unrelated, 'A file the conversion did not make is left alone.');
+        } finally {
+            @unlink($unrelated);
+        }
+    }
+
+    /**
+     * The archive is checked with ext-zip, so PhpWord must read it with ext-zip
+     * too, not with the PclZip fallback a host may have chosen: PclZip reads
+     * entry names its own way. PhpWord loads PclZip, and defines
+     * PCLZIP_TEMPORARY_DIR, the first time it uses it, so a fresh process
+     * shows whether it did.
+     */
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function test_phpwords_zip_backend_is_pinned_for_the_conversion_and_restored(): void
+    {
+        $docx = $this->docxWithExternalImage('document.xml.rels', self::REMOTE_IMAGE);
+        $this->assertFalse(defined('PCLZIP_TEMPORARY_DIR'));
+        Settings::setZipClass(Settings::PCLZIP);
+
+        $pdf = (string) base64_decode(WordDocumentToPdf::convert(base64_encode($docx), self::DOCX_MIME), true);
+
+        $this->assertFalse(defined('PCLZIP_TEMPORARY_DIR'), 'PhpWord read the archive with PclZip.');
+        $this->assertSame(Settings::PCLZIP, Settings::getZipClass(), 'The host\'s choice is restored.');
+        $this->assertSame(1, $this->imageCount($pdf));
+    }
+
+    /**
+     * PhpWord names the file it was reading in some errors, here an image
+     * whose part is missing: `zip://<path>#word/media/gone.png`.
+     */
+    public function test_a_failure_does_not_name_the_conversion_directory(): void
+    {
+        $word = new PhpWord;
+        $word->addSection()->addText('A letter.');
+        $docx = $this->withArchive($this->save($word), function (ZipArchive $zip): void {
+            $rels = (string) $zip->getFromName('word/_rels/document.xml.rels');
+            $zip->addFromString('word/_rels/document.xml.rels', str_replace('</Relationships>', '<Relationship Id="rIdGone" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/gone.png"/></Relationships>', $rels));
+            $document = (string) $zip->getFromName('word/document.xml');
+            $zip->addFromString('word/document.xml', str_replace('</w:body>', '<w:p><w:r><w:pict><v:shape><v:imagedata r:id="rIdGone"/></v:shape></w:pict></w:r></w:p></w:body>', $document));
+        });
+
+        try {
+            WordDocumentToPdf::convert(base64_encode($docx), self::DOCX_MIME);
+            $this->fail('A document whose image part is missing was converted.');
+        } catch (GenAiFatalException $e) {
+            $this->assertStringContainsString('word/media/gone.png', $e->getMessage(), 'The error still says what failed.');
+            $this->assertStringNotContainsString('genai_word_', $e->getMessage());
+        }
+    }
 
     public function test_a_conversion_leaves_nothing_behind_and_restores_phpwords_temp_dir(): void
     {
