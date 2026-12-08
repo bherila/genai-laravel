@@ -155,6 +155,15 @@ final class WordDocumentToPdf
                 throw new GenAiFatalException('WordDocumentToPdf: failed to write temp input file.');
             }
 
+            // PhpWord's Word2007 reader loads images as it reads, and an image
+            // whose relationship is external is fetched from wherever it
+            // points: a URL (SSRF) or a local file. Every external
+            // relationship goes before the reader sees the file, and a .docx
+            // that cannot be checked is refused rather than read unchecked.
+            if ($readerName === 'Word2007') {
+                WordArchiveSanitizer::sanitizeFile($inputTmp);
+            }
+
             Settings::setPdfRendererName($renderer[0]);
             // PhpWord requires a real readable directory here. It's only used to
             // extend the include_path — composer's autoloader still resolves the

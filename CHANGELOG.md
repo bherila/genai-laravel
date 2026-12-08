@@ -1,7 +1,25 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 — Unreleased
 
+- Security: `WordDocumentToPdf` removes every external relationship
+  (`TargetMode="External"`) from a `.docx` before PhpWord reads it. PhpWord
+  loads images while reading, so an image whose relationship pointed at a URL
+  made the server fetch it (SSRF), and a `file://` or local path target put
+  that file into the PDF sent to the provider. Every caller is covered,
+  including `GeminiClient::converseWithInlineFile()`, the Anthropic and Chat
+  Completions clients and `bin/genai-convert`. Images stored inside the
+  document still render; a hyperlink keeps its text and loses only the link.
+- The check reads every part PhpWord could read as relationships: `_rels/.rels`
+  and every non-directory entry under `word/_rels/` whatever its suffix (a
+  suffix-less `word/_rels/document` included), and more besides. A `.docx` that
+  cannot be checked is refused with `GenAiFatalException` instead of being
+  converted: an archive that does not open, an entry recorded twice, or a
+  relationships part that is not well-formed, declares a DTD, or is over 1 MiB.
+- New `WordArchiveSanitizer` (`withoutExternalRelationships()` for bytes,
+  `sanitizeFile()` in place), for hosts that hand a `.docx` to PhpWord
+  themselves. ODT, RTF and DOC are unchanged: PhpWord loads no external images
+  for them.
 - New `meta` provider for Meta's Model API (`MetaClient`, `MetaCredentials`,
   `genai.providers.meta`, `META_*` env). It serves the Muse models, which Bedrock
   does not carry.
