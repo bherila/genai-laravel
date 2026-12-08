@@ -625,8 +625,8 @@ back to a clear `GenAiFatalException` telling the caller what to install.
   `.docx` or `.odt` whose archive cannot be checked is refused. The values
   PhpWord copies into its HTML unescaped (colours, style names, the title) are
   cleaned, and Dompdf may load only raster images embedded as `data:` URIs.
-  A Word conversion sets PhpWord's process-wide temp dir, ZIP backend and
-  output escaping while it runs, so do not interleave conversions in one
+  A Word conversion sets PhpWord's process-wide temp dir, ZIP backend, output
+  escaping and default font while it runs, so do not interleave conversions in one
   process (Octane or Swoole coroutines): use `IsolatedConverter` there.
 - 📊 Spreadsheet → text requires `phpoffice/phpspreadsheet`. Install with
   `composer require phpoffice/phpspreadsheet`.

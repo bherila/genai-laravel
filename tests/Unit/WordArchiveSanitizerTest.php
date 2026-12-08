@@ -428,6 +428,36 @@ class WordArchiveSanitizerTest extends TestCase
     }
 
     /**
+     * The MsDoc reader writes a picture to the system temp dir before it adds
+     * it, so a picture it then rejects as invalid fails the read with the
+     * files already written. The files that appeared during that read are
+     * deleted, and the error does not name them.
+     */
+    public function test_a_doc_that_fails_part_way_leaves_no_picture_files(): void
+    {
+        $doc = (string) file_get_contents(__DIR__.'/../fixtures/picture.doc');
+        $jpeg = strpos($doc, "\xFF\xD8\xFF");
+        $this->assertIsInt($jpeg);
+        $doc = substr_replace($doc, str_repeat("\0", 64), $jpeg + 3, 64);
+        $pattern = sys_get_temp_dir().'/PHPWord_MsDoc*';
+        $unrelated = sys_get_temp_dir().'/PHPWord_MsDoc_unrelated_'.bin2hex(random_bytes(4));
+        file_put_contents($unrelated, 'not ours');
+        $before = glob($pattern) ?: [];
+
+        try {
+            @WordDocumentToPdf::convert(base64_encode($doc), 'application/msword');
+            $this->fail('A .doc with an invalid picture was converted.');
+        } catch (GenAiFatalException $e) {
+            $this->assertStringContainsString('Invalid image: <temp file>', $e->getMessage());
+            $this->assertStringNotContainsString(sys_get_temp_dir(), $e->getMessage());
+            $this->assertSame($before, glob($pattern) ?: [], 'No picture file is left behind.');
+            $this->assertFileExists($unrelated);
+        } finally {
+            @unlink($unrelated);
+        }
+    }
+
+    /**
      * Only the files a `.doc`'s own pictures were written to are deleted, so
      * a conversion in another process keeps the ones it is still reading.
      */

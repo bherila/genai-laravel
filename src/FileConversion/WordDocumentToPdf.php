@@ -9,8 +9,10 @@ use Dompdf\Dompdf;
 use PhpOffice\PhpWord\Element\AbstractContainer;
 use PhpOffice\PhpWord\Element\Image;
 use PhpOffice\PhpWord\IOFactory;
+use PhpOffice\PhpWord\Media;
 use PhpOffice\PhpWord\PhpWord;
 use PhpOffice\PhpWord\Settings;
+use PhpOffice\PhpWord\Style;
 
 /**
  * Converts Word-format documents (doc, docx, odt, rtf) into PDF bytes so they
@@ -36,15 +38,18 @@ use PhpOffice\PhpWord\Settings;
  * afterwards. PhpWord's temp dir points into it for the duration, so the
  * images it extracts stay in it. PhpWord's MsDoc reader ignores that setting
  * and writes a `.doc`'s pictures to the system temp dir as `PHPWord_MsDoc*`;
- * the ones the loaded document draws are deleted afterwards. A `.doc` whose
- * reading fails part way can still leave some there.
+ * the ones the loaded document draws are deleted afterwards. When reading a
+ * `.doc` fails part way, the ones that appeared while it was being read are
+ * deleted instead, which in that window could include another process's.
  *
  * Not safe to run concurrently within one process. PhpWord's temp dir, ZIP
- * backend and output escaping are process-wide static settings, set for the
- * duration of a conversion and then restored, so two conversions interleaved
- * in one process (Octane or Swoole coroutines, Fibers) would see each other's
- * settings. Convert through IsolatedConverter there: each conversion runs in a
- * child process of its own.
+ * backend, output escaping and default font are process-wide static settings,
+ * set for the duration of a conversion and then restored (a document's own
+ * default font would otherwise apply to every later conversion), and its
+ * style and media registries are emptied afterwards. Two conversions
+ * interleaved in one process (Octane or Swoole coroutines, Fibers) would see
+ * each other's settings. Convert through IsolatedConverter there: each
+ * conversion runs in a child process of its own.
  */
 final class WordDocumentToPdf
 {
@@ -154,6 +159,7 @@ final class WordDocumentToPdf
         $previousTempDir = Settings::getTempDir();
         $previousZipClass = Settings::getZipClass();
         $previousEscaping = Settings::isOutputEscapingEnabled();
+        $previousFont = [Settings::getDefaultFontName(), Settings::getDefaultFontSize(), Settings::getDefaultFontColor()];
         $msDocPictures = [];
 
         try {
@@ -186,12 +192,24 @@ final class WordDocumentToPdf
             // PhpWord escapes the document's text in its HTML only with this
             // on, and it is off by default.
             Settings::setOutputEscapingEnabled(true);
+            // A Word2007 document's default font goes into these process-wide
+            // settings, so each conversion starts from PhpWord's own.
+            self::setDefaultFont(Settings::DEFAULT_FONT_NAME, Settings::DEFAULT_FONT_SIZE, Settings::DEFAULT_FONT_COLOR);
 
+            $msDocFilesBefore = $readerName === 'MsDoc' ? self::msDocTempFiles() : [];
             try {
                 $phpWord = IOFactory::load($inputTmp, $readerName);
             } catch (\Throwable $e) {
+                // The reader writes each picture before it adds it, so a
+                // picture it then rejects is left behind, and the document
+                // that named it is gone.
+                $leaked = $readerName === 'MsDoc' ? array_values(array_diff(self::msDocTempFiles(), $msDocFilesBefore)) : [];
+                foreach ($leaked as $file) {
+                    @unlink($file);
+                }
+
                 throw new GenAiFatalException(
-                    'WordDocumentToPdf: failed to read document — '.self::withoutPath($e->getMessage(), $workDir),
+                    'WordDocumentToPdf: failed to read document — '.self::withoutPath($e->getMessage(), $workDir, $leaked),
                     0,
                     $e,
                 );
@@ -241,6 +259,9 @@ final class WordDocumentToPdf
             Settings::setTempDir($previousTempDir);
             Settings::setZipClass($previousZipClass);
             Settings::setOutputEscapingEnabled($previousEscaping);
+            self::setDefaultFont(...$previousFont);
+            Style::resetStyles();
+            Media::resetElements();
             TempDirectory::remove($workDir);
             foreach ($msDocPictures as $picture) {
                 @unlink($picture);
@@ -285,12 +306,36 @@ final class WordDocumentToPdf
     }
 
     /**
-     * A library's message with this conversion's private directory taken
-     * out, so a caller that shows or logs it does not learn the server's
-     * temp paths.
+     * The picture files in the system temp dir that PhpWord's MsDoc reader
+     * may have written.
+     *
+     * @return list<string>
      */
-    private static function withoutPath(string $message, string $workDir): string
+    private static function msDocTempFiles(): array
     {
+        return glob(rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.'PHPWord_MsDoc*') ?: [];
+    }
+
+    private static function setDefaultFont(string $name, int|float $size, string $color): void
+    {
+        Settings::setDefaultFontName($name);
+        Settings::setDefaultFontSize($size);
+        Settings::setDefaultFontColor($color);
+    }
+
+    /**
+     * A library's message with this conversion's private directory, and any
+     * temp file it names, taken out, so a caller that shows or logs it does
+     * not learn the server's temp paths.
+     *
+     * @param  list<string>  $tempFiles
+     */
+    private static function withoutPath(string $message, string $workDir, array $tempFiles = []): string
+    {
+        // Longest first, so a name is not cut off where a shorter one ends.
+        usort($tempFiles, fn (string $a, string $b): int => strlen($b) <=> strlen($a));
+        $message = str_replace($tempFiles, '<temp file>', $message);
+
         return str_replace([$workDir, (string) realpath($workDir)], '<conversion dir>', $message);
     }
 

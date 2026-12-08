@@ -2,6 +2,7 @@
 
 namespace Bherila\GenAiLaravel\Tests\Unit;
 
+use Bherila\GenAiLaravel\Exceptions\GenAiFatalException;
 use Bherila\GenAiLaravel\FileConversion\DocumentMarkupSanitizer;
 use Bherila\GenAiLaravel\FileConversion\HardenedDomPdfWriter;
 use Bherila\GenAiLaravel\FileConversion\WordDocumentToPdf;
@@ -118,6 +119,8 @@ class WordDocumentRenderingTest extends TestCase
             'a font' => ['data:font/ttf;base64,AAEAAA==', false],
             'a PNG type around an SVG' => ['data:image/png;base64,'.base64_encode('<svg xmlns="http://www.w3.org/2000/svg"/>'), false],
             'a truncated GIF header' => ['data:image/gif,GIF8', false],
+            'a parameter Dompdf does not parse' => ['data:image/png;x=y;base64,'.base64_encode($png), false],
+            'a charset' => ['data:image/png;charset=utf-8;base64,'.base64_encode($png), false],
             'no data at all' => ['data:image/png;base64,', false],
         ];
     }
@@ -223,6 +226,119 @@ class WordDocumentRenderingTest extends TestCase
         $this->assertNull($dropped->getFontStyle()->getFgColor());
     }
 
+    // ── PhpWord's process-wide default font ──────────────────────────────────
+
+    /**
+     * The Word2007 reader puts a document's default font colour in PhpWord's
+     * process-wide Settings, and the HTML writer copies it into its `<style>`
+     * element unescaped. It reached this document's HTML, and every later
+     * conversion's in the same process.
+     */
+    public function test_a_default_font_colour_cannot_inject_markup_here_or_into_later_conversions(): void
+    {
+        $original = $this->defaultFont();
+        Settings::setDefaultFontColor('123456');
+        $before = $this->defaultFont();
+        $image = 'data:image/png;base64,'.base64_encode($this->png(5, 9));
+        $hostile = $this->docxWithDefaultColour('000000;}</style></head><body><img src="'.$image.'"><p>INJECTED-MARKUP</p><style>x{color:#000');
+
+        try {
+            $pdf = $this->convert($hostile);
+
+            $this->assertSame([], $this->imageSizes($pdf), 'The default colour put an image into the PDF.');
+            $this->assertFalse(str_contains($this->contentStreams($pdf), 'INJECTED-MARKUP'), 'The default colour put text into the PDF.');
+            $this->assertSame($before, $this->defaultFont(), 'The process-wide default font is restored.');
+
+            $later = $this->convert($this->save($this->letter()));
+            $this->assertSame([], $this->imageSizes($later));
+            $this->assertFalse(str_contains($this->contentStreams($later), 'INJECTED'));
+        } finally {
+            Settings::setDefaultFontColor($original[2]);
+        }
+    }
+
+    public function test_the_default_font_is_restored_when_a_conversion_fails(): void
+    {
+        $original = $this->defaultFont();
+        Settings::setDefaultFontColor('123456');
+        $before = $this->defaultFont();
+        $failing = $this->withArchive($this->docxWithDefaultColour('ABCDEF'), function (ZipArchive $zip): void {
+            $rels = (string) $zip->getFromName('word/_rels/document.xml.rels');
+            $zip->addFromString('word/_rels/document.xml.rels', str_replace('</Relationships>', '<Relationship Id="rIdGone" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/gone.png"/></Relationships>', $rels));
+            $document = (string) $zip->getFromName('word/document.xml');
+            $zip->addFromString('word/document.xml', str_replace('</w:body>', '<w:p><w:r><w:pict><v:shape><v:imagedata r:id="rIdGone"/></v:shape></w:pict></w:r></w:p></w:body>', $document));
+        });
+
+        try {
+            WordDocumentToPdf::convert(base64_encode($failing), self::DOCX_MIME);
+            $this->fail('A document whose image part is missing was converted.');
+        } catch (GenAiFatalException) {
+        } finally {
+            $after = $this->defaultFont();
+            Settings::setDefaultFontColor($original[2]);
+        }
+
+        $this->assertSame($before, $after);
+    }
+
+    /**
+     * A conversion starts from PhpWord's own default font, not from whatever
+     * the process last set: another document's, or the host's.
+     */
+    public function test_a_conversion_does_not_inherit_the_process_default_font(): void
+    {
+        $before = $this->defaultFont();
+        $letter = $this->withArchive($this->save($this->letter()), function (ZipArchive $zip): void {
+            $styles = (string) $zip->getFromName('word/styles.xml');
+            $zip->addFromString('word/styles.xml', (string) preg_replace('#<w:docDefaults>.*?</w:docDefaults>#s', '', $styles));
+        });
+        Settings::setDefaultFontColor('FF0000');
+
+        try {
+            $text = $this->contentStreams($this->convert($letter));
+
+            $this->assertFalse(str_contains($text, '1.000 0.000 0.000 rg'), 'The process default colour was used.');
+            $this->assertSame('FF0000', Settings::getDefaultFontColor());
+        } finally {
+            Settings::setDefaultFontColor($before[2]);
+        }
+    }
+
+    public function test_the_default_font_name_and_colour_are_cleaned(): void
+    {
+        $before = $this->defaultFont();
+
+        try {
+            Settings::setDefaultFontName('Ari"al</style><x>');
+            Settings::setDefaultFontColor('000000;}');
+            DocumentMarkupSanitizer::sanitize(new PhpWord, 'Word2007');
+
+            $this->assertSame('Arial/stylex', Settings::getDefaultFontName());
+            $this->assertSame('000000', Settings::getDefaultFontColor());
+
+            Settings::setDefaultFontColor('auto');
+            DocumentMarkupSanitizer::sanitize(new PhpWord, 'Word2007');
+            $this->assertSame('000000', Settings::getDefaultFontColor(), 'Only six hex digits are kept.');
+        } finally {
+            Settings::setDefaultFontName($before[0]);
+            Settings::setDefaultFontColor($before[2]);
+        }
+    }
+
+    /**
+     * PhpWord's style registry is process-wide too; a document's styles do
+     * not outlive its conversion.
+     */
+    public function test_a_documents_styles_do_not_outlive_its_conversion(): void
+    {
+        $word = $this->letter();
+        $word->addFontStyle('TenantStyle', ['color' => 'FF0000']);
+
+        $this->convert($this->save($word));
+
+        $this->assertSame([], Style::getStyles());
+    }
+
     public function test_the_hosts_escaping_setting_is_restored(): void
     {
         $previous = Settings::isOutputEscapingEnabled();
@@ -319,6 +435,30 @@ class WordDocumentRenderingTest extends TestCase
             }), 'application/vnd.oasis.opendocument.text'],
             default => throw new \LogicException($where),
         };
+    }
+
+    private function docxWithDefaultColour(string $colour): string
+    {
+        return $this->withArchive($this->save($this->letter()), function (ZipArchive $zip) use ($colour): void {
+            $styles = (string) $zip->getFromName('word/styles.xml');
+            $edited = (string) preg_replace(
+                '#(<w:docDefaults><w:rPrDefault><w:rPr>.*?)<w:color w:val="[^"]*"/>#s',
+                '${1}<w:color w:val="'.addcslashes(htmlspecialchars($colour, ENT_QUOTES | ENT_XML1), '\\$').'"/>',
+                $styles,
+                1,
+                $replaced,
+            );
+            $this->assertSame(1, $replaced);
+            $zip->addFromString('word/styles.xml', $edited);
+        });
+    }
+
+    /**
+     * @return array{string, int|float, string}
+     */
+    private function defaultFont(): array
+    {
+        return [Settings::getDefaultFontName(), Settings::getDefaultFontSize(), Settings::getDefaultFontColor()];
     }
 
     private function docxWithRunColour(string $colour): string

@@ -51,8 +51,7 @@
   leave in the system temp dir are gone with it. PhpWord's MsDoc reader writes
   a `.doc`'s pictures to the system temp dir whatever that setting says; the
   files the loaded document's own pictures were written to are deleted
-  afterwards, so another process's conversion keeps its own. A `.doc` whose
-  reading fails part way can still leave some there.
+  afterwards, so another process's conversion keeps its own.
 - PhpWord reads the document with ext-zip, the library the archive was checked
   with, even when the host chose PclZip (`Settings::setZipClass()`); the host's
   choice is restored afterwards.
@@ -74,14 +73,26 @@
   characters. PhpWord's output escaping, off by default, is turned on for the
   conversion and then restored, so the text of an `.odt` or `.rtf` can no
   longer carry tags either; text reads as before.
+- Security: a `.docx`'s default font colour (`w:docDefaults`), which PhpWord
+  keeps in its process-wide `Settings` and copies unescaped into the `<style>`
+  element of its HTML, must be six hex digits (black otherwise), and the
+  default font name is cleaned too. A document could put markup into its own
+  PDF and, because the setting outlived the conversion, into every later
+  conversion in the same process. Each conversion now starts from PhpWord's
+  default font and restores the process's afterwards, and PhpWord's style and
+  media registries are emptied after it.
+- A `.doc` whose reading fails part way (for example on a picture PhpWord
+  rejects) no longer leaves the `PHPWord_MsDoc*` files it had already written:
+  those that appeared while it was being read are deleted, and the error no
+  longer names them.
 - Dompdf's process-wide image cache is cleared, and its global warnings (which
   quote the document) restored, after every render, a failed one included.
   Warnings are not printed while it renders.
 - `IsolatedConverter` gives the child a temp directory of its own (PHP's
   `sys_temp_dir`), created and removed by the parent, so a child killed by its
   limits leaves no work dir, input or extracted image behind.
-- PhpWord's temp dir, ZIP backend and output escaping are process-wide
-  settings, so conversions must not interleave within one process: under
+- PhpWord's temp dir, ZIP backend, output escaping and default font are
+  process-wide settings, so conversions must not interleave within one process: under
   Octane or Swoole coroutines, or Fibers, convert through `IsolatedConverter`,
   which gives each conversion a child process.
 - Operators: an install that converted untrusted Word documents with an

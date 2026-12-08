@@ -4,6 +4,7 @@ namespace Bherila\GenAiLaravel\FileConversion;
 
 use PhpOffice\PhpWord\Element\AbstractElement;
 use PhpOffice\PhpWord\PhpWord;
+use PhpOffice\PhpWord\Settings;
 use PhpOffice\PhpWord\Style;
 use PhpOffice\PhpWord\Style\AbstractStyle;
 use ReflectionClass;
@@ -26,6 +27,10 @@ use ReflectionProperty;
  * - every other string a style holds, and every string an element holds other
  *   than its text, its source and its target, loses `"'<>{};\` and control
  *   characters, and so does each registered style's name and the title;
+ * - the document's default font colour, which the Word2007 reader stores in
+ *   PhpWord's process-wide Settings and the writer puts in its `<style>`
+ *   element, must be six hex digits and is black otherwise, and the default
+ *   font name is neutralised too;
  * - the text a reader left HTML-escaped is unescaped, because the conversion
  *   turns PhpWord's output escaping on and it would otherwise be escaped
  *   twice: the Word2007 reader escapes text with htmlspecialchars(), the RTF
@@ -60,6 +65,12 @@ final class DocumentMarkupSanitizer
         foreach (Style::getStyles() as $style) {
             self::visit($style, $readerName, $seen);
         }
+
+        if (preg_match('/^[0-9A-Fa-f]{6}$/D', Settings::getDefaultFontColor()) !== 1) {
+            Settings::setDefaultFontColor(Settings::DEFAULT_FONT_COLOR);
+        }
+        $fontName = self::neutralise(Settings::getDefaultFontName());
+        Settings::setDefaultFontName(trim($fontName) !== '' ? $fontName : Settings::DEFAULT_FONT_NAME);
 
         $docInfo = $phpWord->getDocInfo();
         $docInfo->setTitle(self::neutralise((string) $docInfo->getTitle()));

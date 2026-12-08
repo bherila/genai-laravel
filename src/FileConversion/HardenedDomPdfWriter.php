@@ -82,7 +82,9 @@ final class HardenedDomPdfWriter extends PhpWordDomPdfWriter
      */
     public static function allowsDataUri(string $uri): array
     {
-        if (preg_match('#^data:image/(?:png|jpeg|gif|bmp|x-ms-bmp|webp)[;,]#', $uri) !== 1) {
+        // Only the form PhpWord writes: Dompdf's parser warns on, and
+        // misreads, a parameter it does not know (`data:image/png;x=y,…`).
+        if (preg_match('#^data:image/(?:png|jpeg|gif|bmp|x-ms-bmp|webp)(?:;base64)?,#', $uri) !== 1) {
             return [false, 'only a raster image may be embedded'];
         }
 
