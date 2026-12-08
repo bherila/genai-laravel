@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- New `meta` provider for Meta's Model API (`MetaClient`, `MetaCredentials`,
+  `genai.providers.meta`, `META_*` env). It serves the Muse models, which Bedrock
+  does not carry.
+- New `ChatCompletionsClient`, an abstract client for the OpenAI-style Chat
+  Completions wire format. It covers messages, tool loops, inline images and
+  PDFs, the Files API, usage with cached tokens, model listing and credential
+  checks. A provider that speaks the format subclasses it with its base URL,
+  auth headers, limits and quirks. `MetaClient` is the first.
+- On Meta, `ToolChoice::any()` and `ToolChoice::tool()` are served by prompting
+  (Meta accepts only `auto`), as `AnthropicClient` already does for models that
+  refuse forcing. `ToolChoice::none()` leaves the tools out.
+- `ProviderErrorClassifier` understands the Chat Completions error envelope:
+  `invalid_api_key` and `authentication_error` are authentication failures, and
+  `model_not_found` is a model-unavailable failure.
+- A Meta 504 (gateway timeout) is not retried, because the same request would
+  time out again. 429 and 503 still go through the shared retry policy.
+- No change to the other providers.
+
 ## 0.4.0 — 2026-11-30
 
 - Require MCP PHP SDK `^0.10.0` and MCP Laravel Bridge `^0.7.0`. This is an

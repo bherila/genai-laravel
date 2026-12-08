@@ -17,7 +17,7 @@ class GenAiModelUnavailableException extends GenAiFatalException implements GenA
 {
     /**
      * @param  string  $message  The provider's own error text, prefixed with the request context.
-     * @param  string|null  $provider  Provider slug (`anthropic`, `bedrock`, `gemini`).
+     * @param  string|null  $provider  Provider slug (`anthropic`, `bedrock`, `gemini`, `meta`).
      * @param  string|null  $modelId  Model id the client was configured with, when it knows it.
      */
     public function __construct(

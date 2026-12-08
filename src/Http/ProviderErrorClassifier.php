@@ -33,7 +33,7 @@ final class ProviderErrorClassifier
      * Provider slugs this classifier knows. Anything else falls through to the
      * status-only floor below.
      */
-    public const KNOWN_PROVIDERS = ['anthropic', 'bedrock', 'gemini'];
+    public const KNOWN_PROVIDERS = ['anthropic', 'bedrock', 'gemini', 'meta'];
 
     /**
      * Classify one failed response.
@@ -71,6 +71,7 @@ final class ProviderErrorClassifier
             'anthropic' => self::classifyAnthropic($status, $payload, $message, $provider, $modelId),
             'bedrock' => self::classifyBedrock($status, $payload, $message, $provider, $modelId, $errorTypeHeader),
             'gemini' => self::classifyGemini($status, $payload, $message, $provider, $modelId),
+            'meta' => self::classifyChatCompletions($status, $payload, $message, $provider, $modelId),
             default => null,
         };
 
@@ -285,6 +286,52 @@ final class ProviderErrorClassifier
                 : null,
             default => null,
         };
+    }
+
+    /**
+     * The OpenAI-style error envelope Chat Completions providers share.
+     *
+     * Meta documents it at https://dev.meta.ai/docs/error-handling:
+     * `{"error": {"message", "type", "param", "code"}}`, with 401
+     * `authentication_error` / `invalid_api_key` ("Unauthorized"), 404
+     * `invalid_request_error` / `model_not_found` ("The model `<id>` does not
+     * exist or is not available") and 403 for a key without permission to the
+     * requested resource, for which no body is documented.
+     *
+     * A 403 counts as the model only when its text names the configured model;
+     * otherwise it is the key's permissions, as for Anthropic's permission_error.
+     *
+     * @param  array<array-key, mixed>  $payload
+     */
+    private static function classifyChatCompletions(
+        int $status,
+        array $payload,
+        string $message,
+        string $provider,
+        ?string $modelId,
+    ): ?GenAiFatalException {
+        $error = self::subArray($payload, 'error');
+        $type = self::stringField($error, 'type');
+        $code = self::stringField($error, 'code');
+        $detail = self::stringField($error, 'message');
+
+        if ($code === 'model_not_found') {
+            return new GenAiModelUnavailableException($message, $provider, $modelId);
+        }
+
+        if ($type === 'authentication_error' || $code === 'invalid_api_key') {
+            return new GenAiAuthenticationException($message, $provider, $status);
+        }
+
+        if ($status === 403) {
+            return self::namesModel($detail, $modelId, $provider)
+                ? new GenAiModelUnavailableException($message, $provider, $modelId)
+                : new GenAiAuthenticationException($message, $provider, $status);
+        }
+
+        // invalid_request_error (400) is the payload bucket: a bad schema, too
+        // many images, an unsupported parameter.
+        return null;
     }
 
     /**

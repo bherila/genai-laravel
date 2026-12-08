@@ -6,6 +6,7 @@ use Bherila\GenAiLaravel\Contracts\GenAiClient;
 use Bherila\GenAiLaravel\Credentials\AnthropicCredentials;
 use Bherila\GenAiLaravel\Credentials\BedrockCredentials;
 use Bherila\GenAiLaravel\Credentials\GeminiCredentials;
+use Bherila\GenAiLaravel\Credentials\MetaCredentials;
 use Bherila\GenAiLaravel\Credentials\ProviderCredentials;
 use Bherila\GenAiLaravel\Exceptions\GenAiException;
 
@@ -16,6 +17,7 @@ use Bherila\GenAiLaravel\Exceptions\GenAiException;
  *   $client = GenAiClientFactory::make();           // uses genai.default
  *   $client = GenAiClientFactory::make('gemini');
  *   $client = GenAiClientFactory::make('bedrock');
+ *   $client = GenAiClientFactory::make('meta');
  *
  * Credentials can also be supplied per call, for keys that belong to a tenant or
  * a user rather than to the deployment. The provider is inferred from the
@@ -60,6 +62,7 @@ class GenAiClientFactory
             'gemini' => self::makeGemini($credentials instanceof GeminiCredentials ? $credentials : null),
             'bedrock' => self::makeBedrock($credentials instanceof BedrockCredentials ? $credentials : null),
             'anthropic' => self::makeAnthropic($credentials instanceof AnthropicCredentials ? $credentials : null),
+            'meta' => self::makeMeta($credentials instanceof MetaCredentials ? $credentials : null),
             default => throw new GenAiException("Unknown GenAI provider: {$provider}"),
         };
     }
@@ -107,6 +110,22 @@ class GenAiClientFactory
             model: self::pick($credentials?->model, $cfg['model'] ?? null, 'claude-sonnet-4-6'),
             maxTokens: (int) ($cfg['max_tokens'] ?? 8192),
             timeout: (int) ($cfg['timeout'] ?? 240),
+        );
+    }
+
+    private static function makeMeta(?MetaCredentials $credentials): MetaClient
+    {
+        $cfg = config('genai.providers.meta', []);
+        $apiKey = self::secret('meta', 'api_key', $credentials?->apiKey, $cfg['api_key'] ?? null);
+        $maxTokens = $cfg['max_tokens'] ?? null;
+
+        return new MetaClient(
+            apiKey: $apiKey,
+            model: self::pick($credentials?->model, $cfg['model'] ?? null, MetaClient::DEFAULT_MODEL),
+            maxTokens: is_numeric($maxTokens) && (int) $maxTokens > 0 ? (int) $maxTokens : null,
+            timeout: (int) ($cfg['timeout'] ?? 240),
+            reasoningEffort: self::nullableStringConfig($cfg['reasoning_effort'] ?? null),
+            baseUrl: self::pick(null, $cfg['base_url'] ?? null, MetaClient::DEFAULT_BASE_URL),
         );
     }
 

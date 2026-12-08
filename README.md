@@ -1,7 +1,7 @@
 # genai-laravel
 
 Provider-agnostic GenAI client for Laravel. Supports Google Gemini, AWS Bedrock
-(Claude), Anthropic direct API, and asynchronous execution by a user's own
+(Claude), Anthropic direct API, Meta's Model API, and asynchronous execution by a user's own
 subscription client through MCP/REST.
 
 ## Requirements
@@ -34,7 +34,7 @@ php artisan vendor:publish --tag=genai-config
 Set your provider in `.env`:
 
 ```env
-# Default provider: gemini, bedrock, or anthropic
+# Default provider: gemini, bedrock, anthropic, or meta
 GENAI_PROVIDER=gemini
 
 # Gemini
@@ -51,6 +51,12 @@ BEDROCK_MODEL=us.anthropic.claude-haiku-4-5-20251001-v1:0
 ANTHROPIC_API_KEY=your-key
 ANTHROPIC_MODEL=claude-sonnet-4-6
 ANTHROPIC_MAX_TOKENS=8192
+
+# Meta Model API (Chat Completions)
+META_API_KEY=your-key
+META_MODEL=muse-spark-1.3
+META_MAX_TOKENS=          # optional; unset leaves it to Meta (reasoning tokens count)
+META_REASONING_EFFORT=    # optional: minimal, low, medium, high, xhigh or max
 ```
 
 > **Pin your model IDs.** The defaults above are placeholders that keep the
@@ -249,10 +255,14 @@ known to refuse is learned from its first 400. A reply can therefore still arriv
 without a tool call, so check for one (`toolCallByName()` returning `null`)
 rather than assuming it. `rejectsForcedToolChoice()` says which path a client takes.
 
+Meta's Model API accepts only `auto`, so `MetaClient` serves every `any` and
+`tool` the same way, and leaves the tools out of a `none` request.
+
 ### File APIs (large files)
 
-Gemini and Anthropic both store uploaded files and let you reference them by ID
-instead of re-sending the bytes on every turn; Bedrock does not. Branch on
+Gemini, Anthropic and Meta store uploaded files and let you reference them by ID
+instead of re-sending the bytes on every turn; Bedrock does not. On Meta an
+uploaded file can stand in for a PDF but not for an image, which goes inline. Branch on
 `supportsFileApi()` rather than on the provider name.
 
 Upload, reference, delete — the reference flows through the same builder as
@@ -589,22 +599,22 @@ renderer) and `phpoffice/phpspreadsheet` as optional peer dependencies:
 Neither dependency is in `require` — when a peer is missing the client falls
 back to a clear `GenAiFatalException` telling the caller what to install.
 
-| MIME type              | Gemini            | Bedrock          | Anthropic         |
-|------------------------|-------------------|------------------|-------------------|
-| `application/pdf`      | ✅ (vision)       | ✅ `document`    | ✅ `document`     |
-| `text/plain`           | ✅                | ✅               | ✅ `document`     |
-| `text/markdown`        | ✅ (text only)    | ✅               | convert to text   |
-| `text/html`            | ✅ (text only)    | ✅               | convert to text   |
-| `text/csv`             | auto-convert 📊   | ✅               | auto-convert 📊   |
-| `application/xml`      | ✅ (text only)    | —                | convert to text   |
-| `application/msword` (`.doc`)            | auto-convert 📄 | ✅ | auto-convert 📄 |
-| `.docx` (`…wordprocessingml.document`)   | auto-convert 📄 | ✅ | auto-convert 📄 |
-| `.odt` (OpenDocument Text)               | auto-convert 📄 | — | auto-convert 📄 |
-| `application/rtf`                        | auto-convert 📄 | — | auto-convert 📄 |
-| `application/vnd.ms-excel` (`.xls`)      | auto-convert 📊 | ✅ | auto-convert 📊 |
-| `.xlsx` (`…spreadsheetml.sheet`)         | auto-convert 📊 | ✅ | auto-convert 📊 |
-| `.ods` (OpenDocument Spreadsheet)        | auto-convert 📊 | — | auto-convert 📊 |
-| `image/png`, `image/jpeg`, `image/gif`, `image/webp` | ✅ `inline_data` | ✅ `image` block | ✅ `image` block |
+| MIME type              | Gemini            | Bedrock          | Anthropic         | Meta              |
+|------------------------|-------------------|------------------|-------------------|-------------------|
+| `application/pdf`      | ✅ (vision)       | ✅ `document`    | ✅ `document`     | ✅ `file` part    |
+| `text/plain`           | ✅                | ✅               | ✅ `document`     | ✅ as text        |
+| `text/markdown`        | ✅ (text only)    | ✅               | convert to text   | convert to text   |
+| `text/html`            | ✅ (text only)    | ✅               | convert to text   | convert to text   |
+| `text/csv`             | auto-convert 📊   | ✅               | auto-convert 📊   | auto-convert 📊   |
+| `application/xml`      | ✅ (text only)    | —                | convert to text   | convert to text   |
+| `application/msword` (`.doc`)            | auto-convert 📄 | ✅ | auto-convert 📄 | auto-convert 📄 |
+| `.docx` (`…wordprocessingml.document`)   | auto-convert 📄 | ✅ | auto-convert 📄 | auto-convert 📄 |
+| `.odt` (OpenDocument Text)               | auto-convert 📄 | — | auto-convert 📄 | auto-convert 📄 |
+| `application/rtf`                        | auto-convert 📄 | — | auto-convert 📄 | auto-convert 📄 |
+| `application/vnd.ms-excel` (`.xls`)      | auto-convert 📊 | ✅ | auto-convert 📊 | auto-convert 📊 |
+| `.xlsx` (`…spreadsheetml.sheet`)         | auto-convert 📊 | ✅ | auto-convert 📊 | auto-convert 📊 |
+| `.ods` (OpenDocument Spreadsheet)        | auto-convert 📊 | — | auto-convert 📊 | auto-convert 📊 |
+| `image/png`, `image/jpeg`, `image/gif`, `image/webp` | ✅ `inline_data` | ✅ `image` block | ✅ `image` block | ✅ `image_url` (inline only) |
 
 - 📄 Word → PDF requires `phpoffice/phpword` **and** a PhpWord PDF renderer
   (`dompdf/dompdf` recommended — alternatives: `mpdf/mpdf`, `tecnickcom/tcpdf`).
@@ -984,24 +994,49 @@ repository because no user account credentials are available to its test suite.
 
 ## Providers
 
-| Feature | Gemini | Bedrock | Anthropic |
-|---|---|---|---|
-| File upload API | ✅ `uploadFile()` | ❌ inline only | ✅ `uploadFile()` |
-| Inline file bytes | ✅ | ✅ | ✅ |
-| Tool/function calling | ✅ | ✅ | ✅ |
-| Tool-result round trip | ✅ (by name) | ✅ (by id) | ✅ (by id) |
-| Max inline file (decoded) | 15 MB | 4.5 MB doc / 3.75 MB image | 24 MB doc / 5 MB image |
-| Max uploaded file | 2 GB | n/a | 500 MB |
-| Blocks per message | unlimited | 5 documents / 20 images | unlimited |
-| Whole-request ceiling | 20 MB (package policy) | — | 32 MB |
-| System prompts | ✅ | ✅ | ✅ |
-| `listModels()` | ✅ | ✅ (control-plane) | ✅ |
-| `checkCredentials()` | ✅ | ✅ | ✅ |
-| Pricing in catalog | ❌ | ❌ | ❌ |
-| Image blocks (PNG/JPEG/GIF/WebP) | ✅ | ✅ | ✅ |
-| Office-format documents | auto-convert 📄📊 | ✅ native | auto-convert 📄📊 |
-| Auto DOC/DOCX → PDF (with phpword + dompdf) | ✅ | n/a | ✅ |
-| Auto XLSX/XLS/ODS/CSV → text (with phpspreadsheet) | ✅ | n/a | ✅ |
+| Feature | Gemini | Bedrock | Anthropic | Meta |
+|---|---|---|---|---|
+| File upload API | ✅ `uploadFile()` | ❌ inline only | ✅ `uploadFile()` | ✅ `uploadFile()` (documents) |
+| Inline file bytes | ✅ | ✅ | ✅ | ✅ |
+| Tool/function calling | ✅ | ✅ | ✅ | ✅ (`auto` only; forcing served by prompt) |
+| Tool-result round trip | ✅ (by name) | ✅ (by id) | ✅ (by id) | ✅ (by id) |
+| Max inline file (decoded) | 15 MB | 4.5 MB doc / 3.75 MB image | 24 MB doc / 5 MB image | 37.5 MB |
+| Max uploaded file | 2 GB | n/a | 500 MB | 1 GiB |
+| Blocks per message | unlimited | 5 documents / 20 images | unlimited | 50 images per request |
+| Whole-request ceiling | 20 MB (package policy) | — | 32 MB | — |
+| System prompts | ✅ | ✅ | ✅ | ✅ |
+| `listModels()` | ✅ | ✅ (control-plane) | ✅ | ✅ |
+| `checkCredentials()` | ✅ | ✅ | ✅ | ✅ |
+| Pricing in catalog | ❌ | ❌ | ❌ | ❌ |
+| Image blocks (PNG/JPEG/GIF/WebP) | ✅ | ✅ | ✅ | ✅ |
+| Office-format documents | auto-convert 📄📊 | ✅ native | auto-convert 📄📊 | auto-convert 📄📊 |
+| Auto DOC/DOCX → PDF (with phpword + dompdf) | ✅ | n/a | ✅ | ✅ |
+| Auto XLSX/XLS/ODS/CSV → text (with phpspreadsheet) | ✅ | n/a | ✅ | ✅ |
+
+### Meta Model API and other Chat Completions providers
+
+`MetaClient` talks to Meta's Model API (`https://api.meta.ai/v1`), which serves
+Meta's current Muse models; Amazon Bedrock carries only the older open-weight
+Llama models, which `BedrockClient` reaches by model id. It is built on
+`ChatCompletionsClient`, which implements the OpenAI-style Chat Completions wire
+format once. A provider that speaks the same format is a small subclass that
+supplies its base URL, auth headers, limits and quirks; Meta is the only one
+shipped today.
+
+What to know about Meta:
+
+- **Forced tool choice** is served by prompting, as above, because Meta answers
+  `required` and named-function choices with a 400.
+- **A 504 is not retried.** Meta's gateway timeout means the request ran too
+  long, so it would time out again; 429 and 503 are retried as usual.
+- **Contributor models** (`*-contributor`) are much cheaper because Meta trains
+  on what is sent to them. Never use one without the data owner's agreement.
+- **Reasoning** is set per client with `reasoning_effort`; raw reasoning is not
+  returned, and Chat Completions does not carry it from one turn to the next.
+- **Usage** reports cached input separately: `inputTokens` excludes the cached
+  tokens, which are in `cacheReadInputTokens`. Muse Ember bills the whole request
+  at a higher rate past 200K input tokens; see the `long_prompt` example in
+  `config/genai.php`.
 
 ## Adopting 0.4: MCP SDK 0.10
 

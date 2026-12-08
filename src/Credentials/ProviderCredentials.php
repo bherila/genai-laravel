@@ -13,6 +13,6 @@ namespace Bherila\GenAiLaravel\Credentials;
  */
 interface ProviderCredentials
 {
-    /** The provider these credentials belong to ("gemini", "bedrock", "anthropic"). */
+    /** The provider these credentials belong to ("gemini", "bedrock", "anthropic", "meta"). */
     public function provider(): string;
 }

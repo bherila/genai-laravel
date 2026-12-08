@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       providers:
-        description: "Comma-separated providers to exercise (gemini, anthropic, bedrock). Empty runs every provider that has credentials."
+        description: "Comma-separated providers to exercise (gemini, anthropic, bedrock, meta). Empty runs every provider that has credentials."
         required: false
         default: ""
 
@@ -47,4 +47,6 @@ jobs:
           BEDROCK_API_KEY: ${{ secrets.BEDROCK_API_KEY }}
           BEDROCK_REGION: ${{ vars.BEDROCK_REGION }}
           BEDROCK_MODEL: ${{ vars.BEDROCK_MODEL }}
+          META_API_KEY: ${{ secrets.META_API_KEY }}
+          META_MODEL: ${{ vars.META_MODEL }}
         run: vendor/bin/phpunit --configuration phpunit.xml --testsuite Live
