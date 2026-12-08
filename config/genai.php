@@ -8,6 +8,7 @@ return [
     | "gemini"    — Google Gemini (generateContent + File API)
     | "bedrock"   — AWS Bedrock Converse API (Claude models)
     | "anthropic" — Anthropic Messages API (direct, not via Bedrock)
+    | "meta"      — Meta Model API (Chat Completions; Muse models)
     */
     'default' => env('GENAI_PROVIDER', 'gemini'),
 
@@ -67,6 +68,12 @@ return [
         // ],
         // 'gemini' => [
         //     'gemini-3.6-flash' => ['input' => 0.1, 'output' => 0.4],
+        // ],
+        // 'meta' => [
+        //     'muse-spark-1.3' => ['input' => 1.25, 'output' => 4.25, 'cache_read' => 0.15],
+        //     // Ember bills the whole request at the higher rates past 200K input tokens.
+        //     'muse-ember-1.0' => ['input' => 0.10, 'output' => 0.50, 'cache_read' => 0.004,
+        //         'long_prompt' => ['above_tokens' => 200000, 'input' => 0.30, 'output' => 1.50, 'cache_read' => 0.012]],
         // ],
     ],
 
@@ -145,6 +152,35 @@ return [
 
             // HTTP timeout in seconds for long-running inference calls.
             'timeout' => (int) env('BEDROCK_TIMEOUT', 240),
+        ],
+
+        /*
+        |--------------------------------------------------------------------------
+        | Meta Model API (Chat Completions)
+        |--------------------------------------------------------------------------
+        */
+        'meta' => [
+            // API key from https://dev.meta.ai/, sent as `Authorization: Bearer`.
+            'api_key' => env('META_API_KEY'),
+
+            // Model ID. See https://dev.meta.ai/docs/models. Models whose id ends
+            // in `-contributor` are cheaper because Meta trains on what you send
+            // them: never use one without the data owner's agreement.
+            'model' => env('META_MODEL', 'muse-spark-1.3'),
+
+            'base_url' => env('META_BASE_URL', 'https://api.meta.ai/v1'),
+
+            // `max_completion_tokens`, reasoning tokens included. Unset leaves the
+            // bound to Meta; set it to cap the cost of one answer.
+            'max_tokens' => env('META_MAX_TOKENS'),
+
+            // `reasoning_effort`: minimal, low, medium, high, xhigh or max. Unset
+            // keeps Meta's default for the model (high on Spark, max on Ember and
+            // Wonder). `none` is refused by the reasoning models.
+            'reasoning_effort' => env('META_REASONING_EFFORT'),
+
+            // HTTP timeout in seconds for long-running inference calls.
+            'timeout' => (int) env('META_TIMEOUT', 240),
         ],
 
     ],

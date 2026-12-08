@@ -13,7 +13,8 @@ use Bherila\GenAiLaravel\Usage;
 /**
  * Provider-agnostic contract for GenAI clients.
  *
- * Supported providers: Google Gemini, AWS Bedrock (Anthropic Claude), Anthropic direct API.
+ * Supported providers: Google Gemini, AWS Bedrock (Anthropic Claude), Anthropic direct API,
+ * Meta Model API (through the shared Chat Completions client).
  *
  * Tool definitions are expressed via ToolConfig / ToolDefinition / Schema / ToolChoice —
  * provider-specific wire formats are handled internally by each client.
@@ -23,7 +24,7 @@ use Bherila\GenAiLaravel\Usage;
 interface GenAiClient
 {
     /**
-     * The provider identifier (e.g. "gemini", "bedrock", "anthropic").
+     * The provider identifier (e.g. "gemini", "bedrock", "anthropic", "meta").
      */
     public function provider(): string;
 

@@ -39,6 +39,7 @@ class GenAiServiceProvider extends ServiceProvider
         $this->app->bind('genai.gemini', fn () => GenAiClientFactory::make('gemini'));
         $this->app->bind('genai.bedrock', fn () => GenAiClientFactory::make('bedrock'));
         $this->app->bind('genai.anthropic', fn () => GenAiClientFactory::make('anthropic'));
+        $this->app->bind('genai.meta', fn () => GenAiClientFactory::make('meta'));
 
         if (! $this->app->bound(MailboxAccessResolver::class)) {
             $this->app->bind(MailboxAccessResolver::class, fn () => config('genai.mcp.personal_tokens.enabled', false)

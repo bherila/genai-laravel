@@ -5,9 +5,14 @@ namespace Bherila\GenAiLaravel\Tests\Live;
 use Bherila\GenAiLaravel\Clients\AnthropicClient;
 use Bherila\GenAiLaravel\Clients\BedrockClient;
 use Bherila\GenAiLaravel\Clients\GeminiClient;
+use Bherila\GenAiLaravel\Clients\MetaClient;
 use Bherila\GenAiLaravel\ContentBlock;
 use Bherila\GenAiLaravel\Contracts\GenAiClient;
 use Bherila\GenAiLaravel\GenAiRequest;
+use Bherila\GenAiLaravel\Schema;
+use Bherila\GenAiLaravel\ToolChoice;
+use Bherila\GenAiLaravel\ToolConfig;
+use Bherila\GenAiLaravel\ToolDefinition;
 use Orchestra\Testbench\TestCase;
 
 /**
@@ -88,6 +93,58 @@ class ProviderSmokeTest extends TestCase
         try {
             $text = $client->extractText(
                 $client->converseWithFileRef($fileRef, 'text/plain', 'What was the Q3 widget revenue? Answer with the number only.'),
+            );
+            $this->assertStringContainsString('42', $text);
+        } finally {
+            $client->deleteFile($fileRef);
+        }
+    }
+
+    public function test_meta_answers_a_trivial_prompt(): void
+    {
+        $this->assertAnswersTrivialPrompt($this->meta());
+    }
+
+    public function test_meta_lists_the_configured_model(): void
+    {
+        $client = $this->meta();
+
+        $ids = array_map(fn ($model) => $model->id, $client->listModels());
+
+        $this->assertContains($client->model(), $ids, 'The configured Meta model is not in /v1/models.');
+    }
+
+    /**
+     * Meta accepts only `tool_choice: auto`, so a forced choice is served by
+     * prompting. This is the check that the prompt actually produces the call,
+     * and that the result closes the loop.
+     */
+    public function test_meta_serves_a_forced_tool_call_and_closes_the_loop(): void
+    {
+        $client = $this->meta();
+        $tools = [new ToolDefinition('get_weather', 'Current weather for a city', Schema::object(['city' => Schema::string()], ['city']))];
+        $messages = [['role' => 'user', 'content' => [ContentBlock::text('What is the weather in Boston?')]]];
+
+        $response = GenAiRequest::with($client)->messages($messages)->tools(new ToolConfig($tools, ToolChoice::tool('get_weather')))->generate();
+        $call = $response->toolCallByName('get_weather');
+        $this->assertNotNull($call, 'The prompted tool choice produced no call: '.json_encode($response->raw));
+
+        $messages[] = $response->assistantMessage();
+        $messages[] = ['role' => 'user', 'content' => [ContentBlock::toolResultFor($call, ['temp_c' => 12, 'sky' => 'clear'])]];
+        $final = GenAiRequest::with($client)->messages($messages)->tools(new ToolConfig($tools, ToolChoice::auto()))->generate();
+
+        $this->assertStringContainsString('12', $final->text);
+    }
+
+    public function test_meta_round_trips_an_uploaded_pdf(): void
+    {
+        $client = $this->meta();
+
+        $fileRef = $client->uploadFile(self::pdfSaying('Widget revenue for Q3 was 42 dollars.'), 'application/pdf', 'genai-live-smoke.pdf');
+
+        try {
+            $text = $client->extractText(
+                $client->converseWithFileRef($fileRef, 'application/pdf', 'What was the Q3 widget revenue? Answer with the number only.'),
             );
             $this->assertStringContainsString('42', $text);
         } finally {
@@ -189,6 +246,47 @@ class ProviderSmokeTest extends TestCase
             apiKey: $key,
             model: self::env('ANTHROPIC_MODEL') ?: 'claude-sonnet-4-6',
         );
+    }
+
+    private function meta(): MetaClient
+    {
+        $key = $this->credentialsFor('meta', 'META_API_KEY');
+
+        return new MetaClient(
+            apiKey: $key,
+            model: self::env('META_MODEL') ?: MetaClient::DEFAULT_MODEL,
+        );
+    }
+
+    /**
+     * A one-page PDF whose only content is one line of text: enough for a model to
+     * read, built here so the suite ships no binary fixture.
+     */
+    private static function pdfSaying(string $line): string
+    {
+        $stream = 'BT /F1 18 Tf 72 720 Td ('.addcslashes($line, '()\\').') Tj ET';
+        $objects = [
+            '<< /Type /Catalog /Pages 2 0 R >>',
+            '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+            '<< /Length '.strlen($stream)." >>\nstream\n".$stream."\nendstream",
+            '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+        ];
+
+        $pdf = "%PDF-1.4\n";
+        $offsets = [];
+        foreach ($objects as $i => $body) {
+            $offsets[] = strlen($pdf);
+            $pdf .= ($i + 1)." 0 obj\n".$body."\nendobj\n";
+        }
+
+        $xref = strlen($pdf);
+        $pdf .= 'xref'."\n".'0 '.(count($objects) + 1)."\n0000000000 65535 f \n";
+        foreach ($offsets as $offset) {
+            $pdf .= sprintf("%010d 00000 n \n", $offset);
+        }
+
+        return $pdf.'trailer << /Size '.(count($objects) + 1).' /Root 1 0 R >>'."\nstartxref\n".$xref."\n%%EOF\n";
     }
 
     private function bedrock(): BedrockClient

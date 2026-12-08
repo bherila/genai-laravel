@@ -38,7 +38,7 @@ class RetryStrategy
      * readonly, because `forProvider()` rebinds them on a clone — see there.
      *
      * @param  Closure(int):void|null  $sleeper  Override `usleep()` for tests.
-     * @param  string|null  $provider  Provider slug (`anthropic`, `bedrock`, `gemini`)
+     * @param  string|null  $provider  Provider slug (`anthropic`, `bedrock`, `gemini`, `meta`)
      *                                 whose error vocabulary applies to these responses.
      * @param  string|null  $modelId  Model id the calling client is configured with.
      */
