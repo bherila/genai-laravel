@@ -6,12 +6,11 @@ use Bherila\GenAiLaravel\Exceptions\GenAiFatalException;
 use Bherila\GenAiLaravel\Exceptions\GenAiFileTooLargeException;
 use Bherila\GenAiLaravel\FileLimits;
 use Dompdf\Dompdf;
-use FilesystemIterator;
+use PhpOffice\PhpWord\Element\AbstractContainer;
+use PhpOffice\PhpWord\Element\Image;
 use PhpOffice\PhpWord\IOFactory;
+use PhpOffice\PhpWord\PhpWord;
 use PhpOffice\PhpWord\Settings;
-use RecursiveDirectoryIterator;
-use RecursiveIteratorIterator;
-use SplFileInfo;
 
 /**
  * Converts Word-format documents (doc, docx, odt, rtf) into PDF bytes so they
@@ -27,21 +26,25 @@ use SplFileInfo;
  * the client falls back to the standard upfront error. PhpWord can also render
  * through mpdf or TCPDF, but they are never used here: PhpWord's intermediate
  * HTML can carry markup the document smuggled into it, and those renderers
- * fetch the URLs it names. Dompdf runs with remote loading off, and with a
- * chroot, font directory and font cache of its own (HardenedDomPdfWriter).
+ * fetch the URLs it names. Before that HTML is written, the values PhpWord
+ * copies into it unescaped are cleaned (DocumentMarkupSanitizer) and its output
+ * escaping is turned on for the document's text. Dompdf then runs with remote
+ * loading off, only raster `data:` images allowed, and a chroot, font
+ * directory and font cache of its own (HardenedDomPdfWriter).
  *
  * Each conversion runs in a fresh private directory that is removed
  * afterwards. PhpWord's temp dir points into it for the duration, so the
  * images it extracts stay in it. PhpWord's MsDoc reader ignores that setting
  * and writes a `.doc`'s pictures to the system temp dir as `PHPWord_MsDoc*`;
- * the ones that appear during a `.doc` conversion are deleted afterwards.
+ * the ones the loaded document draws are deleted afterwards. A `.doc` whose
+ * reading fails part way can still leave some there.
  *
- * Not safe to run concurrently within one process. PhpWord's temp dir and ZIP
- * backend are process-wide static settings, set for the duration of a
- * conversion and then restored, so two conversions interleaved in one process
- * (Octane or Swoole coroutines, Fibers) would see each other's settings.
- * Convert through IsolatedConverter there: each conversion runs in a child
- * process of its own.
+ * Not safe to run concurrently within one process. PhpWord's temp dir, ZIP
+ * backend and output escaping are process-wide static settings, set for the
+ * duration of a conversion and then restored, so two conversions interleaved
+ * in one process (Octane or Swoole coroutines, Fibers) would see each other's
+ * settings. Convert through IsolatedConverter there: each conversion runs in a
+ * child process of its own.
  */
 final class WordDocumentToPdf
 {
@@ -145,12 +148,13 @@ final class WordDocumentToPdf
         }
         $limits->assertArchiveWithinBounds($bounds, 'document');
 
-        $workDir = self::makeWorkDir();
+        $workDir = TempDirectory::create('genai_word_', 'WordDocumentToPdf');
         $inputTmp = $workDir.'/input';
         $outputTmp = $workDir.'/output.pdf';
         $previousTempDir = Settings::getTempDir();
         $previousZipClass = Settings::getZipClass();
-        $msDocFilesBefore = $readerName === 'MsDoc' ? self::msDocTempFiles() : null;
+        $previousEscaping = Settings::isOutputEscapingEnabled();
+        $msDocPictures = [];
 
         try {
             if (file_put_contents($inputTmp, $bytes) === false) {
@@ -171,14 +175,17 @@ final class WordDocumentToPdf
                 WordArchiveSanitizer::assertSafeArchive($inputTmp, $limits);
             }
 
-            $phpWordTemp = self::makeSubdirectory($workDir, 'phpword');
-            $chroot = self::makeSubdirectory($workDir, 'chroot');
-            $rendererTemp = self::makeSubdirectory($workDir, 'dompdf');
-            $fontDir = self::makeSubdirectory($workDir, 'fonts');
+            $phpWordTemp = TempDirectory::createIn($workDir, 'phpword', 'WordDocumentToPdf');
+            $chroot = TempDirectory::createIn($workDir, 'chroot', 'WordDocumentToPdf');
+            $rendererTemp = TempDirectory::createIn($workDir, 'dompdf', 'WordDocumentToPdf');
+            $fontDir = TempDirectory::createIn($workDir, 'fonts', 'WordDocumentToPdf');
             Settings::setTempDir($phpWordTemp);
             // The archive was checked with ext-zip; PhpWord reads it with the
             // same library, not with the PclZip fallback a host may have set.
             Settings::setZipClass(Settings::ZIPARCHIVE);
+            // PhpWord escapes the document's text in its HTML only with this
+            // on, and it is off by default.
+            Settings::setOutputEscapingEnabled(true);
 
             try {
                 $phpWord = IOFactory::load($inputTmp, $readerName);
@@ -190,13 +197,18 @@ final class WordDocumentToPdf
                 );
             }
 
+            if ($readerName === 'MsDoc') {
+                $msDocPictures = self::msDocPictureFiles($phpWord);
+            }
+            DocumentMarkupSanitizer::sanitize($phpWord, $readerName);
+
             // Neither PhpWord nor the PDF renderer can be interrupted from here,
             // so the budget is checked between them: a document that already
             // spent it parsing does not also get to spend it rendering.
             self::assertBudgetRemaining($deadline, $limits, 'reading the document');
 
             try {
-                (new HardenedDomPdfWriter($phpWord, $chroot, $rendererTemp, $fontDir))->save($outputTmp);
+                (new HardenedDomPdfWriter($phpWord, $chroot, $rendererTemp, $fontDir))->renderTo($outputTmp);
             } catch (\Throwable $e) {
                 throw new GenAiFatalException(
                     'WordDocumentToPdf: failed to render PDF — '.self::withoutPath($e->getMessage(), $workDir),
@@ -228,25 +240,48 @@ final class WordDocumentToPdf
         } finally {
             Settings::setTempDir($previousTempDir);
             Settings::setZipClass($previousZipClass);
-            self::removeDirectory($workDir);
-            if ($msDocFilesBefore !== null) {
-                foreach (array_diff(self::msDocTempFiles(), $msDocFilesBefore) as $leaked) {
-                    @unlink($leaked);
-                }
+            Settings::setOutputEscapingEnabled($previousEscaping);
+            TempDirectory::remove($workDir);
+            foreach ($msDocPictures as $picture) {
+                @unlink($picture);
             }
         }
     }
 
     /**
-     * The picture files PhpWord's MsDoc reader has left in the system temp
-     * dir. It names them with tempnam() there whatever PhpWord's own temp dir
-     * is set to, and never deletes them.
+     * The files PhpWord's MsDoc reader made for this document's pictures. It
+     * writes each picture to `tempnam(sys_get_temp_dir(), 'PHPWord_MsDoc')`
+     * plus an extension, whatever PhpWord's own temp dir is set to, and never
+     * deletes either file. Only the pictures this document draws are named,
+     * so another process's conversion keeps its own.
      *
      * @return list<string>
      */
-    private static function msDocTempFiles(): array
+    private static function msDocPictureFiles(PhpWord $phpWord): array
     {
-        return glob(rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.'PHPWord_MsDoc*') ?: [];
+        $tempDir = realpath(sys_get_temp_dir());
+        $files = [];
+        $containers = $phpWord->getSections();
+        while ($containers !== []) {
+            $container = array_pop($containers);
+            foreach ($container->getElements() as $element) {
+                if ($element instanceof AbstractContainer) {
+                    $containers[] = $element;
+                }
+                if (! $element instanceof Image) {
+                    continue;
+                }
+                $source = $element->getSource();
+                if (preg_match('/^(PHPWord_MsDoc[A-Za-z0-9]+)\.[A-Za-z0-9]{1,5}$/', basename($source), $match) !== 1
+                    || $tempDir === false || realpath(dirname($source)) !== $tempDir) {
+                    continue;
+                }
+                $files[] = $source;
+                $files[] = dirname($source).DIRECTORY_SEPARATOR.$match[1];
+            }
+        }
+
+        return $files;
     }
 
     /**
@@ -257,62 +292,6 @@ final class WordDocumentToPdf
     private static function withoutPath(string $message, string $workDir): string
     {
         return str_replace([$workDir, (string) realpath($workDir)], '<conversion dir>', $message);
-    }
-
-    /**
-     * A fresh directory only this process can enter, for one conversion.
-     *
-     * @throws GenAiFatalException
-     */
-    private static function makeWorkDir(): string
-    {
-        $base = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR);
-        for ($attempt = 0; $attempt < 5; $attempt++) {
-            $dir = $base.DIRECTORY_SEPARATOR.'genai_word_'.bin2hex(random_bytes(12));
-            if (@mkdir($dir, 0700)) {
-                return $dir;
-            }
-        }
-
-        throw new GenAiFatalException('WordDocumentToPdf: failed to allocate a temp directory.');
-    }
-
-    /**
-     * @throws GenAiFatalException
-     */
-    private static function makeSubdirectory(string $workDir, string $name): string
-    {
-        $dir = $workDir.DIRECTORY_SEPARATOR.$name;
-        if (! @mkdir($dir, 0700)) {
-            throw new GenAiFatalException('WordDocumentToPdf: failed to allocate a temp directory.');
-        }
-
-        return $dir;
-    }
-
-    /**
-     * Remove a conversion's directory and everything in it. A link is removed
-     * as a link, never followed.
-     */
-    private static function removeDirectory(string $dir): void
-    {
-        if (! is_dir($dir) || is_link($dir)) {
-            return;
-        }
-
-        $entries = new RecursiveIteratorIterator(
-            new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-            RecursiveIteratorIterator::CHILD_FIRST,
-        );
-        /** @var SplFileInfo $entry */
-        foreach ($entries as $entry) {
-            if ($entry->isDir() && ! $entry->isLink()) {
-                @rmdir($entry->getPathname());
-            } else {
-                @unlink($entry->getPathname());
-            }
-        }
-        @rmdir($dir);
     }
 
     /**

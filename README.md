@@ -622,10 +622,12 @@ back to a clear `GenAiFatalException` telling the caller what to install.
   URLs a document can smuggle into the HTML PhpWord renders. Before PhpWord
   reads a `.docx`, every external relationship is removed (an external image
   would otherwise be fetched by the server, or read from its disk), and a
-  `.docx` or `.odt` whose archive cannot be checked is refused. A Word
-  conversion sets PhpWord's process-wide temp dir and ZIP backend while it
-  runs, so do not interleave conversions in one process (Octane or Swoole
-  coroutines): use `IsolatedConverter` there.
+  `.docx` or `.odt` whose archive cannot be checked is refused. The values
+  PhpWord copies into its HTML unescaped (colours, style names, the title) are
+  cleaned, and Dompdf may load only raster images embedded as `data:` URIs.
+  A Word conversion sets PhpWord's process-wide temp dir, ZIP backend and
+  output escaping while it runs, so do not interleave conversions in one
+  process (Octane or Swoole coroutines): use `IsolatedConverter` there.
 - 📊 Spreadsheet → text requires `phpoffice/phpspreadsheet`. Install with
   `composer require phpoffice/phpspreadsheet`.
 
@@ -745,6 +747,9 @@ $text = (new IsolatedConverter(limits: $limits, memoryLimitBytes: 512 * 1024 * 1
 It throws `GenAiFileTooLargeException` when the document exhausts the limits and
 `GenAiFatalException` when it cannot be converted at all — the same exceptions
 the in-process converters raise, so it is a drop-in for them.
+
+The child gets a temp directory of its own, which the parent creates and
+removes, so a child that is killed leaves nothing in the system temp dir.
 
 Two deliberate properties:
 

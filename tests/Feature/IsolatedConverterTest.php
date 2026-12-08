@@ -120,6 +120,50 @@ final class IsolatedConverterTest extends TestCase
         $converter->spreadsheetToText($this->workbook(), self::XLSX_MIME);
     }
 
+    /**
+     * The child's temp dir is one the parent makes and removes, so a child
+     * killed before it can clean up leaves nothing behind. The stand-in for
+     * PHP writes into the temp dir it was given, the way a conversion's work
+     * dir would be, then kills itself.
+     */
+    public function test_a_killed_child_leaves_nothing_in_the_temp_dir(): void
+    {
+        $record = (string) tempnam(sys_get_temp_dir(), 'test_isolated_record_');
+        $php = (string) tempnam(sys_get_temp_dir(), 'test_isolated_php_');
+        file_put_contents($php, implode("\n", [
+            '#!/bin/sh',
+            'dir="${2#sys_temp_dir=}"',
+            'mkdir "$dir/genai_word_left_behind" && echo tenant > "$dir/genai_word_left_behind/input"',
+            'printf %s "$dir" > '.escapeshellarg($record),
+            'kill -9 $$',
+        ])."\n");
+        chmod($php, 0700);
+
+        try {
+            (new IsolatedConverter(phpBinary: $php))->wordDocumentToPdf(base64_encode('a document'), 'application/rtf');
+            $this->fail('A child that was killed reported a result.');
+        } catch (GenAiFileTooLargeException $e) {
+            $this->assertStringContainsString('was stopped', $e->getMessage());
+        } finally {
+            $scratch = (string) file_get_contents($record);
+            @unlink($record);
+            @unlink($php);
+        }
+
+        $this->assertStringStartsWith(sys_get_temp_dir().'/genai_isolated_', $scratch, 'The child was given a temp dir of its own.');
+        $this->assertDirectoryDoesNotExist($scratch);
+    }
+
+    public function test_a_word_conversion_runs_in_a_temp_dir_that_is_removed(): void
+    {
+        $before = glob(sys_get_temp_dir().'/genai_{isolated,word}_*', GLOB_BRACE) ?: [];
+
+        $pdf = (new IsolatedConverter)->wordDocumentToPdf(base64_encode('{\rtf1\ansi{\fonttbl{\f0 Times;}}\f0 A letter.\par}'), 'application/rtf');
+
+        $this->assertStringStartsWith('%PDF-', (string) base64_decode($pdf, true));
+        $this->assertSame($before, glob(sys_get_temp_dir().'/genai_{isolated,word}_*', GLOB_BRACE) ?: []);
+    }
+
     /** @return string base64 of a small, entirely ordinary workbook */
     private function workbook(): string
     {

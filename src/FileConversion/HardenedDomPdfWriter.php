@@ -3,6 +3,8 @@
 namespace Bherila\GenAiLaravel\FileConversion;
 
 use Dompdf\Dompdf;
+use Dompdf\Helpers;
+use Dompdf\Image\Cache;
 use Dompdf\Options;
 use PhpOffice\PhpWord\PhpWord;
 use PhpOffice\PhpWord\Writer\PDF\DomPDF as PhpWordDomPdfWriter;
@@ -17,8 +19,14 @@ use PhpOffice\PhpWord\Writer\PDF\DomPDF as PhpWordDomPdfWriter;
  * open an `@font-face`. The renderer is therefore the last line against a
  * document that names a URL, a local file or a font of its own. Here:
  *
- * - it may load only `data:` URIs, which is how PhpWord embeds the images the
- *   document carries, and remote loading is off;
+ * - it may load only a `data:` URI that is a raster image (PNG, JPEG, GIF, BMP
+ *   or WebP), which is how PhpWord embeds the images the document carries,
+ *   and remote loading is off. Dompdf matches the scheme in any case but
+ *   decodes only a lower-case `data:` itself: it hands `DATA:…` to
+ *   file_get_contents() as a relative path, which `..` segments take
+ *   anywhere, and php-svg-lib does the same with an SVG's own image links.
+ *   So an SVG, a stylesheet and anything not written as lower-case `data:`
+ *   are refused (allowsDataUri());
  * - its chroot is an empty directory of this conversion's own;
  * - `@font-face` installs nothing (DocumentFontsRefusedMetrics). Dompdf would
  *   install such a font in its font directory, by default the writable
@@ -53,7 +61,7 @@ final class HardenedDomPdfWriter extends PhpWordDomPdfWriter
         $options->setIsRemoteEnabled(false);
         $options->setIsPhpEnabled(false);
         $options->setIsJavascriptEnabled(false);
-        $options->setAllowedProtocols(['data://' => []]);
+        $options->setAllowedProtocols(['data://' => ['rules' => [[self::class, 'allowsDataUri']]]]);
         $options->setChroot($chroot);
         $options->setTempDir($tempDir);
         $options->setFontDir($fontDir);
@@ -63,6 +71,60 @@ final class HardenedDomPdfWriter extends PhpWordDomPdfWriter
         }
 
         return $options;
+    }
+
+    /**
+     * Whether the renderer may load a `data:` URI: only an image, written in
+     * lower case, whose bytes are a raster image PHP can size. That is what
+     * PhpWord writes for an image the document embeds.
+     *
+     * @return array{bool, string|null}
+     */
+    public static function allowsDataUri(string $uri): array
+    {
+        if (preg_match('#^data:image/(?:png|jpeg|gif|bmp|x-ms-bmp|webp)[;,]#', $uri) !== 1) {
+            return [false, 'only a raster image may be embedded'];
+        }
+
+        $parsed = Helpers::parse_data_uri($uri);
+        $size = $parsed === false ? false : @getimagesizefromstring((string) $parsed['data']);
+        if ($size === false || $size[0] <= 0 || $size[1] <= 0
+            || ! in_array($size[2], [IMAGETYPE_PNG, IMAGETYPE_JPEG, IMAGETYPE_GIF, IMAGETYPE_BMP, IMAGETYPE_WEBP], true)) {
+            return [false, 'the embedded image is not a raster image'];
+        }
+
+        return [true, null];
+    }
+
+    /**
+     * save(), with what Dompdf keeps process-wide put back afterwards, even
+     * when the render fails: its image cache, which maps each image to a temp
+     * file in this conversion's directory, and its warnings, which quote the
+     * document. Warnings are not printed meanwhile.
+     */
+    public function renderTo(string $filename): void
+    {
+        $hadWarnings = array_key_exists('_dompdf_warnings', $GLOBALS);
+        $warnings = $GLOBALS['_dompdf_warnings'] ?? null;
+        $hadShowWarnings = array_key_exists('_dompdf_show_warnings', $GLOBALS);
+        $showWarnings = $GLOBALS['_dompdf_show_warnings'] ?? null;
+        $GLOBALS['_dompdf_show_warnings'] = false;
+
+        try {
+            $this->save($filename);
+        } finally {
+            Cache::clear();
+            if ($hadWarnings) {
+                $GLOBALS['_dompdf_warnings'] = $warnings;
+            } else {
+                unset($GLOBALS['_dompdf_warnings']);
+            }
+            if ($hadShowWarnings) {
+                $GLOBALS['_dompdf_show_warnings'] = $showWarnings;
+            } else {
+                unset($GLOBALS['_dompdf_show_warnings']);
+            }
+        }
     }
 
     /**

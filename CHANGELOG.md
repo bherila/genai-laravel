@@ -50,17 +50,45 @@
   duration and is then restored, so the `word/media` folders PhpWord used to
   leave in the system temp dir are gone with it. PhpWord's MsDoc reader writes
   a `.doc`'s pictures to the system temp dir whatever that setting says; the
-  `PHPWord_MsDoc*` files that appear during a `.doc` conversion are deleted
-  afterwards, and files that were already there are left alone.
+  files the loaded document's own pictures were written to are deleted
+  afterwards, so another process's conversion keeps its own. A `.doc` whose
+  reading fails part way can still leave some there.
 - PhpWord reads the document with ext-zip, the library the archive was checked
   with, even when the host chose PclZip (`Settings::setZipClass()`); the host's
   choice is restored afterwards.
 - A conversion error no longer names the conversion's temp directory (the
   chained previous exception still has the library's original message).
-- PhpWord's temp dir and ZIP backend are process-wide settings, so
-  conversions must not interleave within one process: under Octane or Swoole
-  coroutines, or Fibers, convert through `IsolatedConverter`, which gives each
-  conversion a child process.
+- Security: Dompdf may load only a raster image (PNG, JPEG, GIF, BMP or WebP)
+  written as a lower-case `data:image/…` URI. Dompdf matched the `data:` scheme
+  in any case but decoded only lower-case `data:` itself, and php-svg-lib and
+  Dompdf's stylesheet loader passed `DATA:…` to `file_get_contents()`, which
+  reads it as a relative path that `..` segments take anywhere. A document
+  could therefore draw any image the worker can read into the PDF (an SVG
+  linking to `DATA:…/../../<file>`), read any local file as CSS
+  (`@import url("DATA:…")`) and load font files by path (an SVG text's
+  `font-family`). SVG images are no longer drawn.
+- Security: the values PhpWord copies into its intermediate HTML unescaped are
+  cleaned once the document is loaded (`DocumentMarkupSanitizer`): colours must
+  be `auto`, hex or a colour name, and style names, the strings styles and
+  elements carry and the document title lose `"'<>{};\` and control
+  characters. PhpWord's output escaping, off by default, is turned on for the
+  conversion and then restored, so the text of an `.odt` or `.rtf` can no
+  longer carry tags either; text reads as before.
+- Dompdf's process-wide image cache is cleared, and its global warnings (which
+  quote the document) restored, after every render, a failed one included.
+  Warnings are not printed while it renders.
+- `IsolatedConverter` gives the child a temp directory of its own (PHP's
+  `sys_temp_dir`), created and removed by the parent, so a child killed by its
+  limits leaves no work dir, input or extracted image behind.
+- PhpWord's temp dir, ZIP backend and output escaping are process-wide
+  settings, so conversions must not interleave within one process: under
+  Octane or Swoole coroutines, or Fibers, convert through `IsolatedConverter`,
+  which gives each conversion a child process.
+- Operators: an install that converted untrusted Word documents with an
+  earlier version may have fonts a document planted in Dompdf's own font
+  directory, `vendor/dompdf/dompdf/lib/fonts`. Delete the files there that
+  Dompdf does not ship (an `installed-fonts.json`, and `<family>_<md5>.ttf` and
+  `.ufm` pairs), or reinstall `dompdf/dompdf`.
 - New `WordArchiveSanitizer` (`withoutExternalRelationships()` for bytes,
   `sanitizeFile()` in place, `assertSafeArchive()` and `isUnsafeEntryName()`),
   for hosts that hand a document to PhpWord themselves. ODT, RTF and DOC keep
