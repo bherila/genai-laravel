@@ -19,8 +19,18 @@ use ZipArchive;
  * external too; its text stays and only the link goes, as PhpWord renders a
  * run whose relationship is missing as plain text.
  *
- * Only `.docx` needs this. PhpWord's ODText and RTF readers load no images,
- * and its MsDoc reader loads only pictures stored inside the `.doc` itself.
+ * Only `.docx` has external relationships to strip. PhpWord's ODText and RTF
+ * readers load no images, and its MsDoc reader loads only pictures stored
+ * inside the `.doc` itself.
+ *
+ * Every archive PhpWord opens, `.odt` included, also goes through
+ * assertSafeArchive(), which checks the entries as libzip, the library PhpWord
+ * reads them with, sees them. PhpWord extracts an embedded image to
+ * `<temp dir>/<entry name>`, then reads and deletes that path, so an entry
+ * named `word/../../x` reads a file outside the temp dir into the PDF and then
+ * deletes it. The package's own ZipBounds preflight parses the raw central
+ * directory and can disagree with libzip, which honours the Info-ZIP Unicode
+ * Path extra field (0x7075) and finds its end-of-directory record differently.
  *
  * Fails closed: an archive, or a relationships part, that cannot be read is
  * refused with a GenAiFatalException rather than handed to PhpWord unchecked.
@@ -44,7 +54,12 @@ final class WordArchiveSanitizer
      */
     public static function withoutExternalRelationships(string $bytes, ?ConversionLimits $limits = null): string
     {
-        ($limits ?? ConversionLimits::fromConfig())->assertArchiveWithinBounds(ZipBounds::read($bytes), 'document');
+        $limits ??= ConversionLimits::fromConfig();
+        $bounds = ZipBounds::read($bytes);
+        if ($bounds === null) {
+            throw new GenAiFatalException('WordArchiveSanitizer: the archive\'s central directory could not be read, so it cannot be checked.');
+        }
+        $limits->assertArchiveWithinBounds($bounds, 'document');
 
         $path = tempnam(sys_get_temp_dir(), 'genai_safe_docx_');
         if ($path === false) {
@@ -56,7 +71,7 @@ final class WordArchiveSanitizer
                 throw new GenAiFatalException('WordArchiveSanitizer: failed to write the temp file.');
             }
 
-            if (! self::sanitizeFile($path)) {
+            if (! self::sanitizeFile($path, $limits)) {
                 return $bytes;
             }
 
@@ -75,17 +90,16 @@ final class WordArchiveSanitizer
      * Strip every external relationship from the `.docx` at $path, in place.
      * Returns whether the file was changed.
      *
-     * The archive is read back afterwards and refused if any relationships
-     * part still names an external target, so the guarantee does not rest on
-     * how the ZIP library maps an entry name back to an entry.
+     * The archive's entries are checked first (assertSafeArchive()). It is
+     * read back afterwards and refused if any relationships part still names an
+     * external target, so the guarantee does not rest on how the ZIP library
+     * maps an entry name back to an entry.
      *
      * @throws GenAiFatalException
      */
-    public static function sanitizeFile(string $path): bool
+    public static function sanitizeFile(string $path, ?ConversionLimits $limits = null): bool
     {
-        if (! class_exists(ZipArchive::class)) {
-            throw new GenAiFatalException('WordArchiveSanitizer requires ext-zip to check a .docx before it is read.');
-        }
+        self::assertSafeArchive($path, $limits);
 
         $changed = self::rewrite($path, strip: true);
 
@@ -94,6 +108,84 @@ final class WordArchiveSanitizer
         }
 
         return $changed;
+    }
+
+    /**
+     * Refuse an archive whose entries, as libzip reads them, could make PhpWord
+     * touch a file outside its temp dir, or whose size libzip reports above
+     * the limits.
+     *
+     * The names are libzip's, the ones PhpWord locates and extracts, not the
+     * raw names ZipBounds reads. Two entries with one name are refused too: a
+     * lookup by name finds only one of them. The sizes are checked against
+     * $limits again from libzip's view, in case ZipBounds read a different
+     * central directory than libzip uses.
+     *
+     * @throws GenAiFatalException
+     */
+    public static function assertSafeArchive(string $path, ?ConversionLimits $limits = null): void
+    {
+        if (! class_exists(ZipArchive::class)) {
+            throw new GenAiFatalException('WordArchiveSanitizer requires ext-zip to check a document archive before it is read.');
+        }
+
+        $zip = new ZipArchive;
+        if ($zip->open($path) !== true) {
+            throw new GenAiFatalException('WordArchiveSanitizer: the document is not a readable Word archive.');
+        }
+
+        try {
+            $seen = [];
+            $compressed = 0;
+            $uncompressed = 0;
+            $largest = 0;
+            for ($index = 0; $index < $zip->numFiles; $index++) {
+                $stat = $zip->statIndex($index);
+                if ($stat === false) {
+                    throw new GenAiFatalException("WordArchiveSanitizer: archive entry {$index} could not be read.");
+                }
+
+                $name = $stat['name'];
+                if (self::isUnsafeEntryName($name)) {
+                    throw new GenAiFatalException(sprintf(
+                        'WordArchiveSanitizer: the archive names an entry outside its own root (%s), which no Office document does.',
+                        json_encode($name, JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_SLASHES),
+                    ));
+                }
+                if (isset($seen[$name])) {
+                    throw new GenAiFatalException("WordArchiveSanitizer: the archive records {$name} more than once.");
+                }
+                $seen[$name] = true;
+
+                $compressed += $stat['comp_size'];
+                $uncompressed += $stat['size'];
+                $largest = max($largest, $stat['size']);
+            }
+
+            ($limits ?? ConversionLimits::fromConfig())->assertArchiveWithinBounds(
+                new ZipBounds($zip->numFiles, $compressed, $uncompressed, $largest, [], []),
+                'document',
+            );
+        } finally {
+            $zip->close();
+        }
+    }
+
+    /**
+     * Whether an entry name, written under a directory, would land outside it.
+     *
+     * A `..` segment climbs out, a leading `/` or a drive letter is absolute,
+     * a backslash is a separator on Windows and a NUL ends the name early for
+     * the filesystem. None of them appears in an Office document.
+     */
+    public static function isUnsafeEntryName(string $name): bool
+    {
+        return $name === ''
+            || str_contains($name, "\0")
+            || str_contains($name, '\\')
+            || str_starts_with($name, '/')
+            || preg_match('#^[A-Za-z]:#', $name) === 1
+            || in_array('..', explode('/', $name), true);
     }
 
     /**
@@ -112,20 +204,11 @@ final class WordArchiveSanitizer
 
         $found = false;
         try {
-            $seen = [];
             for ($index = 0; $index < $zip->numFiles; $index++) {
                 $stat = $zip->statIndex($index);
                 if ($stat === false) {
                     throw new GenAiFatalException("WordArchiveSanitizer: archive entry {$index} could not be read.");
                 }
-
-                // Two entries with one name are ambiguous: a lookup by name
-                // finds only one of them, so the one left unchecked could be
-                // the one a reader uses.
-                if (isset($seen[$stat['name']])) {
-                    throw new GenAiFatalException("WordArchiveSanitizer: the archive records {$stat['name']} more than once.");
-                }
-                $seen[$stat['name']] = true;
 
                 if (! self::isRelationshipsPart($stat['name'])) {
                     continue;

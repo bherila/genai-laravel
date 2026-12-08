@@ -16,10 +16,36 @@
   cannot be checked is refused with `GenAiFatalException` instead of being
   converted: an archive that does not open, an entry recorded twice, or a
   relationships part that is not well-formed, declares a DTD, or is over 1 MiB.
+- Security: a `.docx` or `.odt` entry whose name climbs out of the archive
+  root (a `..` segment, a leading `/`, a backslash, a NUL or a drive letter)
+  is refused. PhpWord extracts an embedded image to its temp dir under the
+  entry's name, then reads and deletes that path, so such an entry put a file
+  outside the temp dir into the PDF and then deleted it. The names are checked
+  as libzip, which PhpWord reads with, sees them: libzip takes the Info-ZIP
+  Unicode Path extra field (0x7075) over the raw name the package's own
+  `ZipBounds` preflight read. Entry count and sizes are checked again from
+  libzip's view too.
+- A `.docx` or `.odt` whose central directory `ZipBounds` cannot read (a
+  ZIP64 archive, or a fake end-of-directory record in the archive comment) is
+  now refused instead of being opened without the zip-bomb preflight. A legacy
+  `.doc` or `.rtf` is not an archive and is unaffected.
+- Security: Word → PDF renders only through Dompdf, with remote loading off,
+  only `data:` URIs allowed and an empty chroot of the conversion's own, all set
+  explicitly. PhpWord copies some document values into its intermediate HTML
+  unescaped, so a document could put a real `<img>` tag in front of the
+  renderer. `mpdf/mpdf` and `tecnickcom/tcpdf`, which fetch what that HTML
+  names, are no longer used: with only one of them installed,
+  `WordDocumentToPdf::isAvailable()` is false and `convert()` refuses.
+  `Settings::setPdfRendererName()` and `setPdfRendererPath()` are no longer
+  changed.
+- Each conversion runs in a fresh private temp directory, removed afterwards.
+  PhpWord's temp dir (`Settings::setTempDir()`) points into it for the
+  duration and is then restored, so the `word/media` folders and MsDoc picture
+  files PhpWord used to leave in the system temp dir are gone with it.
 - New `WordArchiveSanitizer` (`withoutExternalRelationships()` for bytes,
-  `sanitizeFile()` in place), for hosts that hand a `.docx` to PhpWord
-  themselves. ODT, RTF and DOC are unchanged: PhpWord loads no external images
-  for them.
+  `sanitizeFile()` in place, `assertSafeArchive()` and `isUnsafeEntryName()`),
+  for hosts that hand a document to PhpWord themselves. ODT, RTF and DOC keep
+  their relationships: PhpWord loads no external images for them.
 - New `meta` provider for Meta's Model API (`MetaClient`, `MetaCredentials`,
   `genai.providers.meta`, `META_*` env). It serves the Muse models, which Bedrock
   does not carry.

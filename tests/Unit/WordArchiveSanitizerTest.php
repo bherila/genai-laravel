@@ -4,14 +4,21 @@ namespace Bherila\GenAiLaravel\Tests\Unit;
 
 use Bherila\GenAiLaravel\Clients\GeminiClient;
 use Bherila\GenAiLaravel\Exceptions\GenAiFatalException;
+use Bherila\GenAiLaravel\FileConversion\ConversionLimits;
+use Bherila\GenAiLaravel\FileConversion\HardenedDomPdfWriter;
 use Bherila\GenAiLaravel\FileConversion\WordArchiveSanitizer;
 use Bherila\GenAiLaravel\FileConversion\WordDocumentToPdf;
+use Composer\Autoload\ClassLoader;
+use Dompdf\Dompdf;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Orchestra\Testbench\TestCase;
 use PhpOffice\PhpWord\IOFactory;
 use PhpOffice\PhpWord\PhpWord;
+use PhpOffice\PhpWord\Settings;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use ZipArchive;
 
 /**
@@ -140,10 +147,215 @@ class WordArchiveSanitizerTest extends TestCase
 
     public function test_a_corrupt_archive_is_refused_rather_than_converted(): void
     {
-        $this->expectException(GenAiFatalException::class);
-        $this->expectExceptionMessage('not a readable Word archive');
+        $corrupt = 'PK not really a zip archive';
+        $path = $this->tempFile($corrupt);
+        try {
+            WordArchiveSanitizer::sanitizeFile($path);
+            $this->fail('The sanitizer passed an archive it cannot open.');
+        } catch (GenAiFatalException $e) {
+            $this->assertStringContainsString('not a readable Word archive', $e->getMessage());
+        } finally {
+            @unlink($path);
+        }
 
-        WordDocumentToPdf::convert(base64_encode('PK not really a zip archive'), self::DOCX_MIME);
+        $this->expectException(GenAiFatalException::class);
+        $this->expectExceptionMessage('central directory could not be read');
+
+        WordDocumentToPdf::convert(base64_encode($corrupt), self::DOCX_MIME);
+    }
+
+    // ── Entry names that climb out of PhpWord's temp dir ─────────────────────
+
+    /**
+     * PhpWord extracts an embedded image to `<temp dir>/word/<Target>`, then
+     * reads and deletes that path. An entry libzip names `word/../../<file>`
+     * therefore puts a file outside the temp dir into the PDF and deletes it.
+     * ZipBounds reads the raw name, but libzip takes the Info-ZIP Unicode Path
+     * extra field (0x7075) over it.
+     */
+    public function test_an_entry_libzip_names_through_a_unicode_path_field_is_refused(): void
+    {
+        [$victim, $original] = $this->victimFile();
+
+        try {
+            $refusal = $this->conversionRefusal($this->docxClimbingTo($victim, unicodePathField: true), self::DOCX_MIME);
+
+            $this->assertFileExists($victim, 'The file outside the temp dir was deleted.');
+            $this->assertSame($original, file_get_contents($victim));
+            $this->assertNotNull($refusal, 'The document was converted instead of refused.');
+            $this->assertStringContainsString('outside its own root', $refusal);
+        } finally {
+            @unlink($victim);
+        }
+    }
+
+    /**
+     * A fake end-of-directory record in the archive comment, with an offset
+     * ZipBounds cannot follow, leaves it with no bounds at all. libzip finds
+     * the real record and opens the archive regardless.
+     */
+    public function test_a_docx_whose_directory_the_preflight_cannot_read_is_refused(): void
+    {
+        $docx = $this->rebuiltZip($this->docxWithExternalImage('document.xml.rels', self::REMOTE_IMAGE), comment: $this->fakeEndOfDirectory());
+
+        $this->assertConversionRefused($docx, self::DOCX_MIME, 'central directory could not be read');
+    }
+
+    public function test_a_fake_end_of_directory_record_does_not_hide_an_entry_that_climbs_out(): void
+    {
+        [$victim, $original] = $this->victimFile();
+
+        try {
+            $refusal = $this->conversionRefusal($this->docxClimbingTo($victim, unicodePathField: false, comment: $this->fakeEndOfDirectory()), self::DOCX_MIME);
+
+            $this->assertFileExists($victim, 'The file outside the temp dir was deleted.');
+            $this->assertSame($original, file_get_contents($victim));
+            $this->assertNotNull($refusal, 'The document was converted instead of refused.');
+        } finally {
+            @unlink($victim);
+        }
+    }
+
+    public function test_an_odt_entry_that_climbs_out_is_refused(): void
+    {
+        $word = new PhpWord;
+        $word->addSection()->addText('An OpenDocument letter.');
+        $odt = $this->save($word, 'ODText');
+
+        $climbing = $this->rebuiltZip($odt, extra: [
+            'Pictures/aa/aa/aa/x.png' => [$this->png(4, 4), 'Pictures/../../../x.png'],
+        ]);
+
+        $this->assertConversionRefused($climbing, 'application/vnd.oasis.opendocument.text', 'outside its own root');
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function unsafeEntryNames(): array
+    {
+        return [
+            'a parent segment' => ['word/../x.png'],
+            'only a parent segment' => ['..'],
+            'a leading slash' => ['/etc/passwd'],
+            'a backslash' => ['word\\..\\x.png'],
+            'a NUL' => ["word/x.png\0.xml"],
+            'a drive letter' => ['C:/Windows/win.ini'],
+            'an empty name' => [''],
+        ];
+    }
+
+    #[DataProvider('unsafeEntryNames')]
+    public function test_names_outside_the_archive_root_are_unsafe(string $name): void
+    {
+        $this->assertTrue(WordArchiveSanitizer::isUnsafeEntryName($name));
+    }
+
+    public function test_ordinary_office_names_are_safe(): void
+    {
+        foreach (['word/document.xml', '_rels/.rels', 'word/_rels/document.xml.rels', 'word/media/image1.png', 'word/media/a..b.png', '[Content_Types].xml'] as $name) {
+            $this->assertFalse(WordArchiveSanitizer::isUnsafeEntryName($name), $name);
+        }
+    }
+
+    public function test_the_archive_is_sized_from_libzips_view_too(): void
+    {
+        $path = $this->tempFile($this->docxWithExternalImage('document.xml.rels', self::REMOTE_IMAGE));
+
+        try {
+            $this->expectException(GenAiFatalException::class);
+            WordArchiveSanitizer::assertSafeArchive($path, new ConversionLimits(maxArchiveEntries: 2));
+        } finally {
+            @unlink($path);
+        }
+    }
+
+    // ── The renderer ─────────────────────────────────────────────────────────
+
+    /**
+     * PhpWord copies a run colour into its intermediate HTML unescaped, so a
+     * document can put a real `<img>` tag in front of the renderer.
+     */
+    public function test_markup_smuggled_into_the_html_loads_no_url_and_no_local_file(): void
+    {
+        $local = (string) tempnam(sys_get_temp_dir(), 'genai-local-secret-');
+        file_put_contents($local, $this->png(7, 3));
+
+        try {
+            $tags = '<img src="http://ssrf-probe.invalid/c.png"><img src="file://'.$local.'"><img src="'.$local.'">';
+            $word = new PhpWord;
+            $word->addSection()->addText('A letter.');
+            $docx = $this->withArchive($this->save($word), function (ZipArchive $zip) use ($tags): void {
+                $value = htmlspecialchars('000000">'.$tags.'<span x="', ENT_QUOTES | ENT_XML1);
+                $run = '<w:p><w:r><w:rPr><w:color w:val="'.$value.'"/></w:rPr><w:t>x</w:t></w:r></w:p>';
+                $document = (string) $zip->getFromName('word/document.xml');
+                $zip->addFromString('word/document.xml', str_replace('<w:body>', '<w:body>'.$run, $document));
+            });
+
+            $pdf = $this->withRecordingRemoteHost(
+                fn (): string => (string) base64_decode(WordDocumentToPdf::convert(base64_encode($docx), self::DOCX_MIME), true),
+            );
+        } finally {
+            @unlink($local);
+        }
+
+        $this->assertSame([], RecordingRemoteHost::$opened);
+        $this->assertStringStartsWith('%PDF-', $pdf);
+        $this->assertSame(0, $this->imageCount($pdf), 'Neither the URL nor the local file was drawn.');
+    }
+
+    public function test_the_renderer_may_load_only_data_uris_inside_an_empty_chroot(): void
+    {
+        $chroot = sys_get_temp_dir();
+        $options = HardenedDomPdfWriter::options($chroot, sys_get_temp_dir());
+
+        $this->assertFalse($options->getIsRemoteEnabled());
+        $this->assertFalse($options->getIsPhpEnabled());
+        $this->assertSame(['data://'], array_keys($options->getAllowedProtocols()));
+        $this->assertSame([realpath($chroot)], $options->getChroot());
+    }
+
+    /**
+     * With dompdf missing, the converter refuses rather than falling back to
+     * mpdf or TCPDF, which would fetch what the HTML names.
+     */
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function test_only_dompdf_renders(): void
+    {
+        $this->assertFalse(class_exists(Dompdf::class, false), 'Dompdf must not be loaded before it is hidden.');
+        foreach (ClassLoader::getRegisteredLoaders() as $loader) {
+            $loader->setPsr4('Dompdf\\', []);
+        }
+        eval('namespace Mpdf; class Mpdf {}');
+        $this->assertFalse(class_exists(Dompdf::class));
+
+        $this->assertFalse(WordDocumentToPdf::isAvailable());
+        $this->expectException(GenAiFatalException::class);
+        $this->expectExceptionMessage('requires dompdf/dompdf');
+        WordDocumentToPdf::convert(base64_encode($this->docxWithExternalImage('document.xml.rels', self::REMOTE_IMAGE)), self::DOCX_MIME);
+    }
+
+    // ── Temp files ───────────────────────────────────────────────────────────
+
+    public function test_a_conversion_leaves_nothing_behind_and_restores_phpwords_temp_dir(): void
+    {
+        $hostTemp = sys_get_temp_dir().'/genai-host-temp-'.bin2hex(random_bytes(6));
+        $this->assertTrue(mkdir($hostTemp));
+        $before = glob(sys_get_temp_dir().'/genai_word_*') ?: [];
+        $previous = Settings::getTempDir();
+        Settings::setTempDir($hostTemp);
+
+        try {
+            WordDocumentToPdf::convert(base64_encode($this->docxWithExternalImage('document.xml.rels', self::REMOTE_IMAGE)), self::DOCX_MIME);
+
+            $this->assertSame($hostTemp, Settings::getTempDir(), 'The host\'s PhpWord temp dir is restored.');
+            $this->assertSame([], array_values(array_diff(scandir($hostTemp) ?: [], ['.', '..'])), 'Nothing was extracted into the host\'s temp dir.');
+            $this->assertSame($before, glob(sys_get_temp_dir().'/genai_word_*') ?: [], 'The conversion\'s own directory is removed.');
+        } finally {
+            Settings::setTempDir($previous);
+            exec('rm -rf '.escapeshellarg($hostTemp));
+        }
     }
 
     /**
@@ -262,15 +474,148 @@ class WordArchiveSanitizerTest extends TestCase
         });
     }
 
+    /**
+     * A .docx with an embedded image whose relationship target climbs from
+     * `word/` to $victim, and an entry libzip names `word/<that target>`. With
+     * $unicodePathField the raw name is harmless and the climbing name is in
+     * the 0x7075 extra field; without it the raw name itself climbs.
+     */
+    private function docxClimbingTo(string $victim, bool $unicodePathField, string $comment = ''): string
+    {
+        $target = str_repeat('../', 24).ltrim($victim, '/');
+
+        $png = (string) tempnam(sys_get_temp_dir(), 'genai-docx-image-');
+        file_put_contents($png, $this->png(4, 4));
+        try {
+            $word = new PhpWord;
+            $section = $word->addSection();
+            $section->addText('A letter with a picture.');
+            $section->addImage($png, ['width' => 20, 'height' => 20]);
+            $docx = $this->save($word);
+        } finally {
+            @unlink($png);
+        }
+
+        $docx = $this->withArchive($docx, function (ZipArchive $zip) use ($target): void {
+            $rels = (string) $zip->getFromName('word/_rels/document.xml.rels');
+            $zip->addFromString('word/_rels/document.xml.rels', str_replace(
+                '</Relationships>',
+                '<Relationship Id="rIdSlip" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="'.$target.'"/></Relationships>',
+                $rels,
+            ));
+            $document = (string) $zip->getFromName('word/document.xml');
+            // After the embedded image, so extracting that one has already
+            // made `word/` in the temp dir and the climbing path resolves.
+            $zip->addFromString('word/document.xml', str_replace('</w:body>', '<w:p><w:r><w:pict><v:shape><v:imagedata r:id="rIdSlip"/></v:shape></w:pict></w:r></w:p></w:body>', $document));
+        });
+
+        $name = 'word/'.$target;
+
+        return $this->rebuiltZip($docx, extra: $unicodePathField
+            ? ['word/media/'.str_repeat('aa/', 24).'x.png' => [$this->png(4, 4), $name]]
+            : [$name => [$this->png(4, 4), null]], comment: $comment);
+    }
+
+    /**
+     * The archive rewritten from scratch, entries stored, with $extra entries
+     * appended (raw name => [bytes, Info-ZIP Unicode Path name or null]) and
+     * $comment as the archive comment. No ZIP library writes these on purpose.
+     *
+     * @param  array<string, array{string, ?string}>  $extra
+     */
+    private function rebuiltZip(string $bytes, array $extra = [], string $comment = ''): string
+    {
+        $entries = [];
+        $path = $this->tempFile($bytes);
+        $zip = new ZipArchive;
+        $this->assertTrue($zip->open($path));
+        for ($index = 0; $index < $zip->numFiles; $index++) {
+            $entries[] = [(string) $zip->getNameIndex($index), (string) $zip->getFromIndex($index), null];
+        }
+        $zip->close();
+        @unlink($path);
+        foreach ($extra as $name => [$data, $unicodeName]) {
+            $entries[] = [$name, $data, $unicodeName];
+        }
+
+        $local = '';
+        $central = '';
+        foreach ($entries as [$name, $data, $unicodeName]) {
+            $field = $unicodeName === null ? '' : pack('vvCV', 0x7075, 5 + strlen($unicodeName), 1, crc32($name)).$unicodeName;
+            $fixed = pack('vvvvvVVVvv', 20, 0, 0, 0, 0x21, crc32($data), strlen($data), strlen($data), strlen($name), strlen($field));
+            $central .= "PK\x01\x02".pack('v', 20).$fixed.pack('vvvVV', 0, 0, 0, 0, strlen($local)).$name.$field;
+            $local .= "PK\x03\x04".$fixed.$name.$field.$data;
+        }
+
+        return $local.$central."PK\x05\x06".pack('vvvvVVv', 0, 0, count($entries), count($entries), strlen($central), strlen($local), strlen($comment)).$comment;
+    }
+
+    /**
+     * An end-of-directory record whose directory offset ZipBounds cannot
+     * follow. In the archive comment, it is the last record in the file.
+     */
+    private function fakeEndOfDirectory(): string
+    {
+        return "PK\x05\x06".pack('vvvvVVv', 0, 0, 1, 1, 46, 0xFFFFFFFF, 0);
+    }
+
+    /**
+     * A 7x3 PNG outside any temp dir PhpWord uses, and its bytes.
+     *
+     * @return array{string, string}
+     */
+    private function victimFile(): array
+    {
+        $victim = sys_get_temp_dir().'/genai-victim-'.bin2hex(random_bytes(6)).'.png';
+        $bytes = $this->png(7, 3);
+        file_put_contents($victim, $bytes);
+
+        return [$victim, $bytes];
+    }
+
+    private function png(int $width, int $height): string
+    {
+        $image = imagecreatetruecolor($width, $height);
+        $this->assertNotFalse($image);
+        ob_start();
+        imagepng($image);
+
+        return (string) ob_get_clean();
+    }
+
+    private function assertConversionRefused(string $bytes, string $mime, string $reason): void
+    {
+        $refusal = $this->conversionRefusal($bytes, $mime);
+
+        $this->assertNotNull($refusal, 'The document was converted instead of refused.');
+        $this->assertStringContainsString($reason, $refusal);
+    }
+
+    /**
+     * Why the conversion was refused, or null when it was not.
+     */
+    private function conversionRefusal(string $bytes, string $mime): ?string
+    {
+        try {
+            $this->withRecordingRemoteHost(fn (): string => WordDocumentToPdf::convert(base64_encode($bytes), $mime));
+
+            return null;
+        } catch (GenAiFatalException $e) {
+            return $e->getMessage();
+        } finally {
+            $this->assertSame([], RecordingRemoteHost::$opened);
+        }
+    }
+
     private function imageCount(string $pdf): int
     {
         return (int) preg_match_all('#/Subtype\s*/Image#', $pdf);
     }
 
-    private function save(PhpWord $word): string
+    private function save(PhpWord $word, string $format = 'Word2007'): string
     {
         $path = (string) tempnam(sys_get_temp_dir(), 'genai-docx-');
-        IOFactory::createWriter($word, 'Word2007')->save($path);
+        IOFactory::createWriter($word, $format)->save($path);
         $bytes = (string) file_get_contents($path);
         @unlink($path);
 

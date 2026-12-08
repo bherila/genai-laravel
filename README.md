@@ -616,9 +616,13 @@ back to a clear `GenAiFatalException` telling the caller what to install.
 | `.ods` (OpenDocument Spreadsheet)        | auto-convert 📊 | — | auto-convert 📊 | auto-convert 📊 |
 | `image/png`, `image/jpeg`, `image/gif`, `image/webp` | ✅ `inline_data` | ✅ `image` block | ✅ `image` block | ✅ `image_url` (inline only) |
 
-- 📄 Word → PDF requires `phpoffice/phpword` **and** a PhpWord PDF renderer
-  (`dompdf/dompdf` recommended — alternatives: `mpdf/mpdf`, `tecnickcom/tcpdf`).
-  Install with `composer require phpoffice/phpword dompdf/dompdf`.
+- 📄 Word → PDF requires `phpoffice/phpword` **and** `dompdf/dompdf`. Install
+  with `composer require phpoffice/phpword dompdf/dompdf`. PhpWord's other PDF
+  renderers (`mpdf/mpdf`, `tecnickcom/tcpdf`) are not used, because they fetch
+  URLs a document can smuggle into the HTML PhpWord renders. Before PhpWord
+  reads a `.docx`, every external relationship is removed (an external image
+  would otherwise be fetched by the server, or read from its disk), and a
+  `.docx` or `.odt` whose archive cannot be checked is refused.
 - 📊 Spreadsheet → text requires `phpoffice/phpspreadsheet`. Install with
   `composer require phpoffice/phpspreadsheet`.
 

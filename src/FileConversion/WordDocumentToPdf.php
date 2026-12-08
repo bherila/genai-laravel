@@ -6,9 +6,12 @@ use Bherila\GenAiLaravel\Exceptions\GenAiFatalException;
 use Bherila\GenAiLaravel\Exceptions\GenAiFileTooLargeException;
 use Bherila\GenAiLaravel\FileLimits;
 use Dompdf\Dompdf;
-use Mpdf\Mpdf;
+use FilesystemIterator;
 use PhpOffice\PhpWord\IOFactory;
 use PhpOffice\PhpWord\Settings;
+use RecursiveDirectoryIterator;
+use RecursiveIteratorIterator;
+use SplFileInfo;
 
 /**
  * Converts Word-format documents (doc, docx, odt, rtf) into PDF bytes so they
@@ -19,10 +22,17 @@ use PhpOffice\PhpWord\Settings;
  * and tables — so the model sees the same document the author did, rather than
  * a stripped text extract.
  *
- * Requires phpoffice/phpword *and* a PhpWord-compatible PDF renderer (dompdf,
- * mpdf, or tcpdf). Both are declared as `suggest` entries — isAvailable()
- * returns false when either is missing and the client falls back to the
- * standard upfront error.
+ * Requires phpoffice/phpword *and* dompdf/dompdf. Both are declared as
+ * `suggest` entries — isAvailable() returns false when either is missing and
+ * the client falls back to the standard upfront error. PhpWord can also render
+ * through mpdf or TCPDF, but they are never used here: PhpWord's intermediate
+ * HTML can carry markup the document smuggled into it, and those renderers
+ * fetch the URLs it names. Dompdf runs with remote loading off and a chroot of
+ * its own (HardenedDomPdfWriter).
+ *
+ * Each conversion runs in a fresh private directory that is removed
+ * afterwards. PhpWord's temp dir points into it for the duration, so the
+ * images it extracts, and the MsDoc reader's picture files, stay in it.
  */
 final class WordDocumentToPdf
 {
@@ -48,31 +58,11 @@ final class WordDocumentToPdf
     }
 
     /**
-     * True when phpoffice/phpword is installed AND at least one PDF renderer
-     * (dompdf / mpdf / tcpdf) can be reached through its class.
+     * True when phpoffice/phpword and dompdf/dompdf are both installed.
      */
     public static function isAvailable(): bool
     {
-        return class_exists(IOFactory::class) && self::detectPdfRenderer() !== null;
-    }
-
-    /**
-     * @return array{0: string, 1: string}|null [rendererName, rendererClass]
-     */
-    private static function detectPdfRenderer(): ?array
-    {
-        $candidates = [
-            [Settings::PDF_RENDERER_DOMPDF, Dompdf::class],
-            [Settings::PDF_RENDERER_MPDF, Mpdf::class],
-            [Settings::PDF_RENDERER_TCPDF, \TCPDF::class],
-        ];
-        foreach ($candidates as $entry) {
-            if (class_exists($entry[1])) {
-                return $entry;
-            }
-        }
-
-        return null;
+        return class_exists(IOFactory::class) && class_exists(Dompdf::class);
     }
 
     /**
@@ -93,11 +83,10 @@ final class WordDocumentToPdf
             );
         }
 
-        $renderer = self::detectPdfRenderer();
-        if ($renderer === null) {
+        if (! class_exists(Dompdf::class)) {
             throw new GenAiFatalException(
-                'WordDocumentToPdf requires a PhpWord-compatible PDF renderer. Install one of: '
-                .'dompdf/dompdf, mpdf/mpdf, tecnickcom/tcpdf.'
+                'WordDocumentToPdf requires dompdf/dompdf. Install with: composer require dompdf/dompdf. '
+                .'mpdf/mpdf and tecnickcom/tcpdf are not used: they fetch URLs a document can smuggle into the HTML PhpWord renders.'
             );
         }
 
@@ -114,9 +103,9 @@ final class WordDocumentToPdf
             throw new GenAiFatalException('WordDocumentToPdf: input is not valid base64.');
         }
 
-        // The only check that happens before PhpWord opens the file. It bounds
-        // the compressed upload, not what a DOCX or ODT unpacks into — see
-        // ConversionLimits for why that is not a defence against a hostile file.
+        // This bounds the compressed upload, not what a DOCX or ODT unpacks
+        // into — see ConversionLimits for why that is not a defence against a
+        // hostile file. The archive checks below are.
         if (strlen($bytes) > $limits->maxInputBytes) {
             throw new GenAiFileTooLargeException(
                 sprintf(
@@ -131,24 +120,26 @@ final class WordDocumentToPdf
         }
 
         $readerName = self::readerNameForMime($mimeType);
+        $isArchive = in_array($readerName, ['Word2007', 'ODText'], true);
         // DOCX and ODT are ZIP containers, and PhpWord materialises their
         // contents before any ceiling here can run. The archive's own central
-        // directory is the only thing that can refuse a bomb in time. A legacy
-        // .doc or .rtf is not an archive, so unreadable bounds mean "not
-        // applicable" rather than "unsafe".
-        $limits->assertArchiveWithinBounds(ZipBounds::read($bytes), 'document');
-
-        $inputTmp = tempnam(sys_get_temp_dir(), 'genai_word_');
-        $outputTmp = tempnam(sys_get_temp_dir(), 'genai_pdf_');
-        if ($inputTmp === false || $outputTmp === false) {
-            if ($inputTmp !== false) {
-                @unlink($inputTmp);
-            }
-            if ($outputTmp !== false) {
-                @unlink($outputTmp);
-            }
-            throw new GenAiFatalException('WordDocumentToPdf: failed to allocate temp files.');
+        // directory is the only thing that can refuse a bomb in time, so a
+        // DOCX or ODT whose directory cannot be read is refused rather than
+        // opened unchecked. A legacy .doc or .rtf is not an archive, so
+        // unreadable bounds mean "not applicable" for those.
+        $bounds = ZipBounds::read($bytes);
+        if ($bounds === null && $isArchive) {
+            throw new GenAiFatalException(
+                'WordDocumentToPdf: the document archive\'s central directory could not be read, '
+                .'so its size and entry names cannot be checked before it is opened.'
+            );
         }
+        $limits->assertArchiveWithinBounds($bounds, 'document');
+
+        $workDir = self::makeWorkDir();
+        $inputTmp = $workDir.'/input';
+        $outputTmp = $workDir.'/output.pdf';
+        $previousTempDir = Settings::getTempDir();
 
         try {
             if (file_put_contents($inputTmp, $bytes) === false) {
@@ -158,20 +149,21 @@ final class WordDocumentToPdf
             // PhpWord's Word2007 reader loads images as it reads, and an image
             // whose relationship is external is fetched from wherever it
             // points: a URL (SSRF) or a local file. Every external
-            // relationship goes before the reader sees the file, and a .docx
-            // that cannot be checked is refused rather than read unchecked.
+            // relationship goes before the reader sees the file. Every
+            // archive's entry names are checked as libzip reads them, since
+            // PhpWord extracts an image to its temp dir under the entry's
+            // name, then reads and deletes that path. An archive that cannot
+            // be checked is refused rather than read unchecked.
             if ($readerName === 'Word2007') {
-                WordArchiveSanitizer::sanitizeFile($inputTmp);
+                WordArchiveSanitizer::sanitizeFile($inputTmp, $limits);
+            } elseif ($readerName === 'ODText') {
+                WordArchiveSanitizer::assertSafeArchive($inputTmp, $limits);
             }
 
-            Settings::setPdfRendererName($renderer[0]);
-            // PhpWord requires a real readable directory here. It's only used to
-            // extend the include_path — composer's autoloader still resolves the
-            // actual classes — so pointing it at the renderer's own source dir
-            // satisfies the check without interfering with autoloading.
-            $reflector = new \ReflectionClass($renderer[1]);
-            $rendererDir = dirname((string) $reflector->getFileName());
-            Settings::setPdfRendererPath($rendererDir);
+            $phpWordTemp = self::makeSubdirectory($workDir, 'phpword');
+            $chroot = self::makeSubdirectory($workDir, 'chroot');
+            $rendererTemp = self::makeSubdirectory($workDir, 'dompdf');
+            Settings::setTempDir($phpWordTemp);
 
             try {
                 $phpWord = IOFactory::load($inputTmp, $readerName);
@@ -189,8 +181,7 @@ final class WordDocumentToPdf
             self::assertBudgetRemaining($deadline, $limits, 'reading the document');
 
             try {
-                $writer = IOFactory::createWriter($phpWord, 'PDF');
-                $writer->save($outputTmp);
+                (new HardenedDomPdfWriter($phpWord, $chroot, $rendererTemp))->save($outputTmp);
             } catch (\Throwable $e) {
                 throw new GenAiFatalException(
                     'WordDocumentToPdf: failed to render PDF — '.$e->getMessage(),
@@ -220,9 +211,65 @@ final class WordDocumentToPdf
 
             return base64_encode($pdfBytes);
         } finally {
-            @unlink($inputTmp);
-            @unlink($outputTmp);
+            Settings::setTempDir($previousTempDir);
+            self::removeDirectory($workDir);
         }
+    }
+
+    /**
+     * A fresh directory only this process can enter, for one conversion.
+     *
+     * @throws GenAiFatalException
+     */
+    private static function makeWorkDir(): string
+    {
+        $base = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR);
+        for ($attempt = 0; $attempt < 5; $attempt++) {
+            $dir = $base.DIRECTORY_SEPARATOR.'genai_word_'.bin2hex(random_bytes(12));
+            if (@mkdir($dir, 0700)) {
+                return $dir;
+            }
+        }
+
+        throw new GenAiFatalException('WordDocumentToPdf: failed to allocate a temp directory.');
+    }
+
+    /**
+     * @throws GenAiFatalException
+     */
+    private static function makeSubdirectory(string $workDir, string $name): string
+    {
+        $dir = $workDir.DIRECTORY_SEPARATOR.$name;
+        if (! @mkdir($dir, 0700)) {
+            throw new GenAiFatalException('WordDocumentToPdf: failed to allocate a temp directory.');
+        }
+
+        return $dir;
+    }
+
+    /**
+     * Remove a conversion's directory and everything in it. A link is removed
+     * as a link, never followed.
+     */
+    private static function removeDirectory(string $dir): void
+    {
+        if (! is_dir($dir) || is_link($dir)) {
+            return;
+        }
+
+        $entries = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::CHILD_FIRST,
+        );
+        /** @var SplFileInfo $entry */
+        foreach ($entries as $entry) {
+            if ($entry->isDir() && ! $entry->isLink()) {
+                @rmdir($entry->getPathname());
+            } else {
+                @unlink($entry->getPathname());
+            }
+        }
+        @rmdir($dir);
     }
 
     /**

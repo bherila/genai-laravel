@@ -829,7 +829,7 @@ abstract class ChatCompletionsClient implements GenAiClient, HeartbeatAwareClien
         }
 
         // Word documents (doc / docx / odt / rtf): render to PDF. Requires
-        // phpoffice/phpword plus a PDF renderer (dompdf / mpdf / tcpdf).
+        // phpoffice/phpword plus dompdf/dompdf.
         if (WordDocumentToPdf::supports($mime) && WordDocumentToPdf::isAvailable()) {
             $pdf = WordDocumentToPdf::convert($base64, $mime, $this->conversionLimits);
             $this->assertInlineSizeWithinLimit($pdf, 'application/pdf');
