@@ -85,18 +85,6 @@ parameters:
 			path: src/Clients/GeminiClient.php
 
 		-
-			message: '#^Class Mpdf\\Mpdf not found\.$#'
-			identifier: class.notFound
-			count: 1
-			path: src/FileConversion/WordDocumentToPdf.php
-
-		-
-			message: '#^Class TCPDF not found\.$#'
-			identifier: class.notFound
-			count: 1
-			path: src/FileConversion/WordDocumentToPdf.php
-
-		-
 			message: '#^Call to function method_exists\(\) with ''Sentry\\\\Tracing\\\\SpanContext'' and ''make'' will always evaluate to false\.$#'
 			identifier: function.impossibleType
 			count: 1

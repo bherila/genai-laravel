@@ -129,10 +129,12 @@ final readonly class IsolatedConverter
             throw new GenAiFatalException('IsolatedConverter: input is not valid base64.');
         }
 
-        $input = tempnam(sys_get_temp_dir(), 'genai_isolated_');
-        if ($input === false) {
-            throw new GenAiFatalException('IsolatedConverter: failed to allocate a temp file.');
-        }
+        // The child's temp dir is a directory this process makes and removes,
+        // so whatever the conversion writes there (its work dir, PhpWord's
+        // and Dompdf's files) is gone even when the child is killed before
+        // it can clean up after itself.
+        $scratch = TempDirectory::create('genai_isolated_', 'IsolatedConverter');
+        $input = $scratch.DIRECTORY_SEPARATOR.'input';
 
         try {
             if (file_put_contents($input, $bytes) === false) {
@@ -143,7 +145,7 @@ final readonly class IsolatedConverter
                 // ulimit caps the child's address space before exec, so the cap
                 // is the kernel's, not PHP's: memory_limit can be raised from
                 // inside a script, and this cannot.
-                'ulimit -v $GENAI_KB 2>/dev/null; exec "$GENAI_PHP" "$GENAI_RUNNER" "$GENAI_KIND" "$GENAI_IN" "$GENAI_MIME" "$GENAI_LIMITS"',
+                'ulimit -v $GENAI_KB 2>/dev/null; exec "$GENAI_PHP" -d "sys_temp_dir=$GENAI_TMP" "$GENAI_RUNNER" "$GENAI_KIND" "$GENAI_IN" "$GENAI_MIME" "$GENAI_LIMITS"',
             );
             $process
                 ->setEnv([
@@ -154,6 +156,8 @@ final readonly class IsolatedConverter
                     'GENAI_IN' => $input,
                     'GENAI_MIME' => $mimeType,
                     'GENAI_LIMITS' => $this->limitsJson(),
+                    'GENAI_TMP' => $scratch,
+                    'TMPDIR' => $scratch,
                 ])
                 // A second of slack over the conversion budget, so the child's
                 // own deadline is what normally stops it and this is the
@@ -174,7 +178,7 @@ final readonly class IsolatedConverter
 
             return $this->resultOf($process);
         } finally {
-            @unlink($input);
+            TempDirectory::remove($scratch);
         }
     }
 

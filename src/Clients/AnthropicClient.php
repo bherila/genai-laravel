@@ -967,7 +967,7 @@ class AnthropicClient implements GenAiClient, HeartbeatAwareClient
 
             // Word documents (doc / docx / odt / rtf): render to PDF so the model
             // gets full formatting via Anthropic's native PDF pipeline. Requires
-            // phpoffice/phpword plus a PDF renderer (dompdf / mpdf / tcpdf).
+            // phpoffice/phpword plus dompdf/dompdf.
             if (WordDocumentToPdf::supports($mime) && WordDocumentToPdf::isAvailable()) {
                 $pdfB64 = WordDocumentToPdf::convert((string) $block->base64, $mime, $this->conversionLimits);
                 $this->assertInlineSizeWithinLimit($pdfB64, 'application/pdf');

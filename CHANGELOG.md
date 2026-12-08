@@ -1,7 +1,112 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 — 2026-12-08
 
+- Security: `WordDocumentToPdf` removes every external relationship
+  (`TargetMode="External"`) from a `.docx` before PhpWord reads it. PhpWord
+  loads images while reading, so an image whose relationship pointed at a URL
+  made the server fetch it (SSRF), and a `file://` or local path target put
+  that file into the PDF sent to the provider. Every caller is covered,
+  including `GeminiClient::converseWithInlineFile()`, the Anthropic and Chat
+  Completions clients and `bin/genai-convert`. Images stored inside the
+  document still render; a hyperlink keeps its text and loses only the link.
+- The check reads every part PhpWord could read as relationships: `_rels/.rels`
+  and every non-directory entry under `word/_rels/` whatever its suffix (a
+  suffix-less `word/_rels/document` included), and more besides. A `.docx` that
+  cannot be checked is refused with `GenAiFatalException` instead of being
+  converted: an archive that does not open, an entry recorded twice, or a
+  relationships part that is not well-formed, declares a DTD, or is over 1 MiB.
+- Security: a `.docx` or `.odt` entry whose name climbs out of the archive
+  root (a `..` segment, a leading `/`, a backslash, a NUL or a drive letter)
+  is refused. PhpWord extracts an embedded image to its temp dir under the
+  entry's name, then reads and deletes that path, so such an entry put a file
+  outside the temp dir into the PDF and then deleted it. The names are checked
+  as libzip, which PhpWord reads with, sees them: libzip takes the Info-ZIP
+  Unicode Path extra field (0x7075) over the raw name the package's own
+  `ZipBounds` preflight read. Entry count and sizes are checked again from
+  libzip's view too.
+- A `.docx` or `.odt` whose central directory `ZipBounds` cannot read (a
+  ZIP64 archive, or a fake end-of-directory record in the archive comment) is
+  now refused instead of being opened without the zip-bomb preflight. A legacy
+  `.doc` or `.rtf` is not an archive and is unaffected.
+- Security: Word → PDF renders only through Dompdf, with remote loading off,
+  only `data:` URIs allowed and an empty chroot of the conversion's own, all set
+  explicitly. PhpWord copies some document values into its intermediate HTML
+  unescaped, so a document could put a real `<img>` tag in front of the
+  renderer. `mpdf/mpdf` and `tecnickcom/tcpdf`, which fetch what that HTML
+  names, are no longer used: with only one of them installed,
+  `WordDocumentToPdf::isAvailable()` is false and `convert()` refuses.
+  `Settings::setPdfRendererName()` and `setPdfRendererPath()` are no longer
+  changed.
+- Security: a document's `@font-face` installs nothing. The same unescaped
+  HTML let a style colour declare a font from a `data:` URI, which Dompdf
+  installed in its own package directory (`lib/fonts`, with an
+  `installed-fonts.json` entry) and in a process-wide cache, so every later
+  render, in any process, drew that family with the document's glyphs, and
+  each such document took more disk. Dompdf's font directory and font cache
+  are also the conversion's own now; the fonts Dompdf ships are still used.
+- Each conversion runs in a fresh private temp directory, removed afterwards.
+  PhpWord's temp dir (`Settings::setTempDir()`) points into it for the
+  duration and is then restored, so the `word/media` folders PhpWord used to
+  leave in the system temp dir are gone with it. PhpWord's MsDoc reader writes
+  a `.doc`'s pictures to the system temp dir whatever that setting says; the
+  files the loaded document's own pictures were written to are deleted
+  afterwards, so another process's conversion keeps its own.
+- PhpWord reads the document with ext-zip, the library the archive was checked
+  with, even when the host chose PclZip (`Settings::setZipClass()`); the host's
+  choice is restored afterwards.
+- A conversion error no longer names the conversion's temp directory (the
+  chained previous exception still has the library's original message).
+- Security: Dompdf may load only a raster image (PNG, JPEG, GIF, BMP or WebP)
+  written as a lower-case `data:image/…` URI. Dompdf matched the `data:` scheme
+  in any case but decoded only lower-case `data:` itself, and php-svg-lib and
+  Dompdf's stylesheet loader passed `DATA:…` to `file_get_contents()`, which
+  reads it as a relative path that `..` segments take anywhere. A document
+  could therefore draw any image the worker can read into the PDF (an SVG
+  linking to `DATA:…/../../<file>`), read any local file as CSS
+  (`@import url("DATA:…")`) and load font files by path (an SVG text's
+  `font-family`). SVG images are no longer drawn.
+- Security: the values PhpWord copies into its intermediate HTML unescaped are
+  cleaned once the document is loaded (`DocumentMarkupSanitizer`): colours must
+  be `auto`, hex or a colour name, and style names, the strings styles and
+  elements carry and the document title lose `"'<>{};\` and control
+  characters. PhpWord's output escaping, off by default, is turned on for the
+  conversion and then restored, so the text of an `.odt` or `.rtf` can no
+  longer carry tags either; text reads as before.
+- Security: a `.docx`'s default font (`w:docDefaults`), which PhpWord keeps in
+  its process-wide `Settings` and copies into the `<style>` element of its
+  HTML, is cleaned: the colour (PhpWord 1.4 and later, written unescaped) must
+  be six hex digits (black otherwise), and the name (written unescaped before
+  PhpWord 1.2) loses the characters that could end the declaration or the
+  element. A document could put markup into its own PDF and, because the
+  setting outlived the conversion, into every later conversion in the same
+  process. Each conversion now starts from PhpWord's default font and restores
+  the process's afterwards, and PhpWord's style and media registries are
+  emptied after it. This works across the whole supported PhpWord range,
+  including releases that have no default colour.
+- A `.doc` whose reading fails part way (for example on a picture PhpWord
+  rejects) no longer leaves the `PHPWord_MsDoc*` files it had already written:
+  those that appeared while it was being read are deleted, and the error no
+  longer names them.
+- Dompdf's process-wide image cache is cleared, and its global warnings (which
+  quote the document) restored, after every render, a failed one included.
+  Warnings are not printed while it renders.
+- `IsolatedConverter` gives the child a temp directory of its own (PHP's
+  `sys_temp_dir`), created and removed by the parent, so a child killed by its
+  limits leaves no work dir, input or extracted image behind.
+- PhpWord's temp dir, ZIP backend, output escaping and default font are
+  process-wide settings, so conversions must not interleave within one process: under
+  Octane or Swoole coroutines, or Fibers, convert through `IsolatedConverter`,
+  which gives each conversion a child process.
+- Operators: an install that converted untrusted Word documents with an
+  earlier version may have fonts a document planted in Dompdf's own font
+  directory, `vendor/dompdf/dompdf/lib/fonts`. Delete the files there that
+  Dompdf does not ship (an `installed-fonts.json`, and `<family>_<md5>.ttf` and
+  `.ufm` pairs), or reinstall `dompdf/dompdf`.
+- New `WordArchiveSanitizer` (`withoutExternalRelationships()` for bytes,
+  `sanitizeFile()` in place, `assertSafeArchive()` and `isUnsafeEntryName()`),
+  for hosts that hand a document to PhpWord themselves. ODT, RTF and DOC keep
+  their relationships: PhpWord loads no external images for them.
 - New `meta` provider for Meta's Model API (`MetaClient`, `MetaCredentials`,
   `genai.providers.meta`, `META_*` env). It serves the Muse models, which Bedrock
   does not carry.
