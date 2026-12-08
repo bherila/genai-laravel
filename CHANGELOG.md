@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.1 — Unreleased
+## 0.4.1 — 2026-12-08
 
 - Security: `WordDocumentToPdf` removes every external relationship
   (`TargetMode="External"`) from a `.docx` before PhpWord reads it. PhpWord
