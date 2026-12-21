@@ -39,7 +39,7 @@
         "phpoffice/phpspreadsheet": "^4|^5",
         "phpoffice/phpword": "^1",
         "phpstan/phpstan": "^2",
-        "phpunit/phpunit": "^10|^11"
+        "phpunit/phpunit": "^12.5.8|^13"
     },
     "suggest": {
         "dompdf/dompdf": "Required together with phpoffice/phpword to render DOC / DOCX / ODT / RTF to PDF before sending — preserves formatting and lets providers use their native PDF pipelines (Gemini vision, Anthropic document blocks). Not loaded if absent.",
