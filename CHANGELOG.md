@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.2 — 2026-12-21
 
 - Allow `bherila/mcp-laravel-bridge` 0.8, which only adds optional features. 0.7 stays supported.
 
