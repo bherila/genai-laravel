@@ -8,7 +8,7 @@ subscription client through MCP/REST.
 
 - PHP 8.4+
 - Laravel 13
-- MCP PHP SDK 0.10 and MCP Laravel Bridge 0.7 (runtime dependencies; genai-laravel 0.4+)
+- MCP PHP SDK 0.10 and MCP Laravel Bridge 0.7 or 0.8 (runtime dependencies; genai-laravel 0.4+)
 
 Laravel 13 ships a first-party AI SDK (`laravel/ai`) covering text generation
 across the same providers. This package stays focused on what that abstraction
@@ -1052,13 +1052,13 @@ What to know about Meta:
 
 ## Adopting 0.4: MCP SDK 0.10
 
-The 0.4 line requires `bherila/mcp-laravel-bridge:^0.7.0` and `mcp/sdk:^0.10.0`,
+The 0.4 line requires `bherila/mcp-laravel-bridge` 0.7 or 0.8 and `mcp/sdk:^0.10.0`,
 the SDK release that splits its namespaces into `Mcp\Server`, `Mcp\Client` and
 `Mcp\Schema` and removes JSON-RPC batches. The 0.3 line keeps SDK 0.9 and bridge
 0.6. Adopt the three together:
 
 ```bash
-composer require bherila/genai-laravel:^0.4 bherila/mcp-laravel-bridge:^0.7 mcp/sdk:^0.10
+composer require bherila/genai-laravel:^0.4 bherila/mcp-laravel-bridge:^0.8 mcp/sdk:^0.10
 ```
 
 - A host that registers `GenAiMcpToolCatalog` in its own server updates its SDK

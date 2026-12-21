@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Allow `bherila/mcp-laravel-bridge` 0.8, which only adds optional features. 0.7 stays supported.
+
 ## 0.4.1 — 2026-12-08
 
 - Security: `WordDocumentToPdf` removes every external relationship
