@@ -68,6 +68,8 @@ class AnthropicUnforcedToolChoiceTest extends TestCase
     public function test_dated_ids_of_a_rejecting_model_match(): void
     {
         $this->assertTrue($this->client('claude-sonnet-5-5-20261101')->rejectsForcedToolChoice());
+        $this->assertTrue($this->client('claude-sonnet-5-6')->rejectsForcedToolChoice());
+        $this->assertTrue($this->client('claude-opus-5-6')->rejectsForcedToolChoice());
         $this->assertTrue($this->client('claude-fable-5-2')->rejectsForcedToolChoice());
         $this->assertFalse($this->client('claude-sonnet-5')->rejectsForcedToolChoice());
         $this->assertFalse($this->client('claude-opus-5')->rejectsForcedToolChoice());
