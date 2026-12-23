@@ -408,7 +408,7 @@ Bedrock `inputTokens` / Gemini `promptTokenCount`) into one API:
 $response = GenAiRequest::with($client)->prompt('...')->generate();
 
 $response->usage->inputTokens;              // non-cached prompt tokens
-$response->usage->outputTokens;             // completion tokens
+$response->usage->outputTokens;             // completion tokens, thinking included
 $response->usage->totalTokens;
 $response->usage->cacheReadInputTokens;     // served from prompt cache
 $response->usage->cacheCreationInputTokens; // written to prompt cache
