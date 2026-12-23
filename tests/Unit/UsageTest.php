@@ -122,6 +122,19 @@ class UsageTest extends TestCase
         $this->assertSame(390, $usage->totalTokens);
     }
 
+    public function test_gemini_counts_thinking_as_output(): void
+    {
+        $usage = (new GeminiClient(apiKey: 'test'))->extractUsage([
+            'usageMetadata' => ['promptTokenCount' => 300, 'candidatesTokenCount' => 90, 'thoughtsTokenCount' => 700, 'totalTokenCount' => 1090],
+        ]);
+
+        $this->assertSame([300, 790, 1090], [$usage->inputTokens, $usage->outputTokens, $usage->totalTokens]);
+        $this->assertEqualsWithDelta(0.00082, $usage->estimatedCostUsd(0.1, 1.0), 1e-9);
+        // The derived total has them too.
+        $usage = (new GeminiClient(apiKey: 'test'))->extractUsage(['usageMetadata' => ['promptTokenCount' => 1, 'thoughtsTokenCount' => 2]]);
+        $this->assertSame(3, $usage->totalTokens);
+    }
+
     public function test_gemini_missing_metadata_returns_empty(): void
     {
         $client = new GeminiClient(apiKey: 'test');

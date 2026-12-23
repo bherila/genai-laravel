@@ -526,7 +526,8 @@ class GeminiClient implements GenAiClient, HeartbeatAwareClient
         }
 
         $prompt = (int) ($u['promptTokenCount'] ?? 0);
-        $output = (int) ($u['candidatesTokenCount'] ?? 0);
+        // Thinking is billed as output, but Gemini leaves it out of the candidates' count.
+        $output = (int) ($u['candidatesTokenCount'] ?? 0) + (int) ($u['thoughtsTokenCount'] ?? 0);
         $cached = (int) ($u['cachedContentTokenCount'] ?? 0);
         $total = isset($u['totalTokenCount']) ? (int) $u['totalTokenCount'] : $prompt + $output;
 

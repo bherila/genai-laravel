@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.3 — 2026-12-22
+
+- `GeminiClient::extractUsage()` counts thinking tokens (`thoughtsTokenCount`) in `outputTokens`.
+  Gemini bills them as output but reports them apart from `candidatesTokenCount`, so costs computed
+  from `Usage` were too low for models that think. The other providers already include them.
+
 ## 0.4.2 — 2026-12-21
 
 - Allow `bherila/mcp-laravel-bridge` 0.8, which only adds optional features. 0.7 stays supported.
