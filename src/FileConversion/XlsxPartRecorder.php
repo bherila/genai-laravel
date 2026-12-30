@@ -3,6 +3,7 @@
 namespace Bherila\GenAiLaravel\FileConversion;
 
 use PhpOffice\PhpSpreadsheet\Reader\Xlsx;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use ZipArchive;
 
 /**
@@ -26,6 +27,12 @@ class XlsxPartRecorder extends Xlsx
 {
     /** @var array<string, true> */
     private array $partsRead = [];
+
+    /** A workbook with many defined names is otherwise too slow to calculate. */
+    protected function newSpreadsheet(): Spreadsheet
+    {
+        return new IndexedNamesSpreadsheet;
+    }
 
     protected function getFromZipArchive(ZipArchive $archive, string $fileName = ''): string
     {
