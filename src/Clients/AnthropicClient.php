@@ -506,10 +506,11 @@ class AnthropicClient implements GenAiClient, HeartbeatAwareClient
         $payload['messages'][] = ['role' => 'user', 'content' => [['type' => 'text', 'text' => $reminder]]];
 
         $second = $this->sendMessages($payload);
-        $second['usage'] = self::sumUsage(
+        $second['_genai_request_usage'] = [
             is_array($first['usage'] ?? null) ? $first['usage'] : [],
             is_array($second['usage'] ?? null) ? $second['usage'] : [],
-        );
+        ];
+        $second['usage'] = self::sumUsage(...$second['_genai_request_usage']);
 
         return $second;
     }
@@ -759,6 +760,20 @@ class AnthropicClient implements GenAiClient, HeartbeatAwareClient
             return Usage::empty();
         }
 
+        $parts = $response['_genai_request_usage'] ?? null;
+        $requests = is_array($parts) && count($parts) === 2 && is_array($parts[0] ?? null) && is_array($parts[1] ?? null)
+            && self::sumUsage($parts[0], $parts[1]) === $u
+            ? [self::usageFor($parts[0]), self::usageFor($parts[1])] : [];
+
+        return self::usageFor($u, $requests);
+    }
+
+    /**
+     * @param  array<string, mixed>  $u
+     * @param  list<Usage>  $requests
+     */
+    private static function usageFor(array $u, array $requests = []): Usage
+    {
         $input = (int) ($u['input_tokens'] ?? 0);
         $output = (int) ($u['output_tokens'] ?? 0);
         $cacheRead = (int) ($u['cache_read_input_tokens'] ?? 0);
@@ -771,6 +786,7 @@ class AnthropicClient implements GenAiClient, HeartbeatAwareClient
             cacheReadInputTokens: $cacheRead,
             cacheCreationInputTokens: $cacheCreate,
             raw: $u,
+            requests: $requests,
         );
     }
 

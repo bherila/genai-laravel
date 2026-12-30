@@ -22,6 +22,7 @@ final class Usage
      * @param  int  $cacheReadInputTokens  Input tokens served from prompt cache (0 when unsupported / unused).
      * @param  int  $cacheCreationInputTokens  Input tokens written to prompt cache (0 when unsupported / unused).
      * @param  array<string, mixed>  $raw  Provider-specific raw usage payload, for fields not normalised here.
+     * @param  list<self>  $requests  Individual billable requests when a response spans multiple prompts.
      */
     public function __construct(
         public readonly int $inputTokens,
@@ -30,6 +31,7 @@ final class Usage
         public readonly int $cacheReadInputTokens = 0,
         public readonly int $cacheCreationInputTokens = 0,
         public readonly array $raw = [],
+        public readonly array $requests = [],
     ) {}
 
     /**
