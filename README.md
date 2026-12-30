@@ -617,7 +617,7 @@ back to a clear `GenAiFatalException` telling the caller what to install.
 | `image/png`, `image/jpeg`, `image/gif`, `image/webp` | ✅ `inline_data` | ✅ `image` block | ✅ `image` block | ✅ `image_url` (inline only) |
 
 - 📄 Word → PDF requires `phpoffice/phpword` **and** `dompdf/dompdf`. Install
-  with `composer require phpoffice/phpword dompdf/dompdf`. PhpWord's other PDF
+  with `composer require phpoffice/phpword dompdf/dompdf:^3.1.6`. PhpWord's other PDF
   renderers (`mpdf/mpdf`, `tecnickcom/tcpdf`) are not used, because they fetch
   URLs a document can smuggle into the HTML PhpWord renders. Before PhpWord
   reads a `.docx`, every external relationship is removed (an external image
@@ -625,11 +625,14 @@ back to a clear `GenAiFatalException` telling the caller what to install.
   `.docx` or `.odt` whose archive cannot be checked is refused. The values
   PhpWord copies into its HTML unescaped (colours, style names, the title) are
   cleaned, and Dompdf may load only raster images embedded as `data:` URIs.
-  A Word conversion sets PhpWord's process-wide temp dir, ZIP backend, output
-  escaping and default font while it runs, so do not interleave conversions in one
-  process (Octane or Swoole coroutines): use `IsolatedConverter` there.
+  Legacy `.doc` conversion also requires `symfony/process`, PHP CLI and a POSIX shell.
+  Its reader writes pictures into the system temp directory, so it always runs in
+  a child with a private temp directory. Hosts without isolation must refuse `.doc`
+  or convert it separately. Call `IsolatedConverter::isSupported()` to check.
+  Other Word conversions restore the host's styles, media and settings on exit.
+  Do not interleave them within one process. Use `IsolatedConverter` for concurrent work.
 - 📊 Spreadsheet → text requires `phpoffice/phpspreadsheet`. Install with
-  `composer require phpoffice/phpspreadsheet`.
+  `composer require phpoffice/phpspreadsheet:^5.10`.
 
 ### Size limits
 

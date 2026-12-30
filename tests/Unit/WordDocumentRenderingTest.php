@@ -11,6 +11,7 @@ use Dompdf\Dompdf;
 use Dompdf\Image\Cache;
 use Orchestra\Testbench\TestCase;
 use PhpOffice\PhpWord\IOFactory;
+use PhpOffice\PhpWord\Media;
 use PhpOffice\PhpWord\PhpWord;
 use PhpOffice\PhpWord\Settings;
 use PhpOffice\PhpWord\Style;
@@ -39,6 +40,7 @@ class WordDocumentRenderingTest extends TestCase
             is_dir($path) ? exec('rm -rf '.escapeshellarg($path)) : @unlink($path);
         }
         Style::resetStyles();
+        Media::resetElements();
 
         parent::tearDown();
     }
@@ -367,9 +369,35 @@ class WordDocumentRenderingTest extends TestCase
         $word = $this->letter();
         $word->addFontStyle('TenantStyle', ['color' => 'FF0000']);
 
-        $this->convert($this->save($word));
-
+        $file = $this->save($word);
+        Style::resetStyles();
+        $this->convert($file);
         $this->assertSame([], Style::getStyles());
+    }
+
+    public function test_host_styles_and_media_survive_a_conversion_and_an_early_refusal(): void
+    {
+        $file = $this->save($this->letter());
+        $host = new PhpWord;
+        $host->addFontStyle('HostStyle', ['color' => '123456']);
+        $host->addSection()->addLink('https://example.test', 'Test');
+        $styles = Style::getStyles();
+        $media = Media::getElements('section');
+        $this->assertNotEmpty($styles);
+        $this->assertNotEmpty($media);
+
+        $this->convert($file);
+        $this->assertSame($styles, Style::getStyles());
+        $this->assertSame($media, Media::getElements('section'));
+        try {
+            $this->convert($this->withArchive($file, static function (ZipArchive $zip): void {
+                $zip->addFromString('word/_rels/document.xml.rels', '<invalid');
+            }));
+            $this->fail('The invalid relationship must be refused.');
+        } catch (GenAiFatalException) {
+            $this->assertSame($styles, Style::getStyles());
+            $this->assertSame($media, Media::getElements('section'));
+        }
     }
 
     public function test_the_hosts_escaping_setting_is_restored(): void
