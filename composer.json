@@ -32,21 +32,21 @@
         "mcp/sdk": "^0.10.0"
     },
     "require-dev": {
-        "dompdf/dompdf": "^3",
+        "dompdf/dompdf": "^3.1.6",
         "laravel/pint": "^1",
         "larastan/larastan": "^3",
         "orchestra/testbench": "^11",
-        "phpoffice/phpspreadsheet": "^4|^5",
+        "phpoffice/phpspreadsheet": "^5.10",
         "phpoffice/phpword": "^1",
         "phpstan/phpstan": "^2",
         "phpunit/phpunit": "^12.5.8|^13"
     },
     "suggest": {
-        "dompdf/dompdf": "Required together with phpoffice/phpword to render DOC / DOCX / ODT / RTF to PDF before sending — preserves formatting and lets providers use their native PDF pipelines (Gemini vision, Anthropic document blocks). Not loaded if absent.",
-        "phpoffice/phpspreadsheet": "Enables automatic XLSX / XLS / ODS / CSV → plain-text conversion when sending spreadsheet files to Anthropic or Gemini (^4|^5). Not loaded if absent.",
+        "dompdf/dompdf": "Version ^3.1.6 required together with phpoffice/phpword to render DOC / DOCX / ODT / RTF to PDF before sending — preserves formatting and lets providers use their native PDF pipelines (Gemini vision, Anthropic document blocks). Not loaded if absent.",
+        "phpoffice/phpspreadsheet": "Enables automatic XLSX / XLS / ODS / CSV → plain-text conversion when sending spreadsheet files to Anthropic or Gemini (^5.10). Not loaded if absent.",
         "phpoffice/phpword": "Enables automatic DOC / DOCX / ODT / RTF → PDF conversion (when dompdf/dompdf is also installed) before sending to Anthropic or Gemini. Not loaded if absent.",
         "sentry/sentry": "Enables optional Sentry AI monitoring instrumentation when using a Sentry PHP SDK version that supports SpanContext::make (^4.23).",
-        "symfony/process": "Enables IsolatedConverter, which runs Office-document conversion in a child process under an enforced memory cap and wall-clock limit — the only way this package can bound a hostile upload. Not loaded if absent."
+        "symfony/process": "Required for legacy .doc imports. Enables IsolatedConverter, which runs Office-document conversion in a child process under an enforced memory cap and wall-clock limit — the only way this package can bound a hostile upload. Not loaded if absent."
     },
     "autoload": {
         "psr-4": {
