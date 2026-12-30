@@ -67,7 +67,7 @@ try {
             SpreadsheetToText::convertWithReport(base64_encode($contents), $mime, $limits)->toArray(),
             JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE,
         ),
-        'word' => WordDocumentToPdf::convert(base64_encode($contents), $mime, $limits),
+        'word' => WordDocumentToPdf::convertInWorker(base64_encode($contents), $mime, $limits),
         default => throw new InvalidArgumentException("Unknown converter [{$converter}]."),
     };
 } catch (Throwable $e) {

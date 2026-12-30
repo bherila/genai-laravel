@@ -3,6 +3,7 @@
 namespace Bherila\GenAiLaravel\Mcp;
 
 use Bherila\GenAiLaravel\Mcp\Exceptions\McpQueueException;
+use Bherila\McpLaravelBridge\Schema\SchemaTraversal;
 use Opis\JsonSchema\Validator;
 
 final class SubmissionSchema
@@ -94,8 +95,11 @@ final class SubmissionSchema
     /** @param array<string, mixed> $schema */
     public function assertPortable(array $schema): void
     {
-        $this->assertNoReferences($schema);
-        $this->assertWellFormed(json_encode($schema, JSON_THROW_ON_ERROR));
+        // Check the actual serialized form too, including nested JsonSerializable values.
+        $encoded = json_encode(SchemaTraversal::normalize($schema), JSON_THROW_ON_ERROR);
+        $decoded = json_decode($encoded, false, 512, JSON_THROW_ON_ERROR);
+        $this->wireSchema($decoded);
+        $this->assertWellFormed($decoded);
         $this->assertObjectShaped($schema);
     }
 
@@ -132,10 +136,10 @@ final class SubmissionSchema
      * validator resolves nothing else, so no reference is ever retrieved over
      * the network.
      */
-    private function assertWellFormed(string $encoded): void
+    private function assertWellFormed(mixed $schema): void
     {
         $result = $this->metaschema()->validate(
-            json_decode($encoded, false, 512, JSON_THROW_ON_ERROR),
+            $schema,
             (object) ['$ref' => self::METASCHEMA],
         );
         if (! $result->isValid()) {
@@ -175,38 +179,18 @@ final class SubmissionSchema
         return $contents;
     }
 
-    private function assertNoReferences(mixed $schema): void
-    {
-        if (is_object($schema)) {
-            $schema = get_object_vars($schema);
-        }
-        if (! is_array($schema)) {
-            return;
-        }
-        foreach ($schema as $key => $value) {
-            if (in_array($key, ['$ref', '$dynamicRef', '$recursiveRef'], true)) {
-                throw new McpQueueException('JSON Schema references are not supported for queued portable requests; inline the referenced schema.', 422);
-            }
-            $this->assertNoReferences($value);
-        }
-    }
-
+    /** Keep queued schemas self-contained, including when replaying persisted work. */
     private function wireSchema(mixed $schema): mixed
     {
-        if (is_object($schema)) {
-            $schema = get_object_vars($schema);
-        }
-        if (! is_array($schema)) {
-            return $schema;
-        }
-        foreach ($schema as $key => $value) {
-            $schema[$key] = $this->wireSchema($value);
-        }
-        if (($schema['type'] ?? null) === 'object' && ($schema['properties'] ?? null) === []) {
-            $schema['properties'] = new \stdClass;
-        }
+        return SchemaTraversal::map($schema, static function (array $node): array {
+            foreach (['$ref', '$dynamicRef', '$recursiveRef'] as $keyword) {
+                if (array_key_exists($keyword, $node)) {
+                    throw new McpQueueException('JSON Schema references are not supported for queued portable requests; inline the referenced schema.', 422);
+                }
+            }
 
-        return $schema;
+            return $node;
+        });
     }
 
     private function assertDepth(mixed $value, int $remaining): void

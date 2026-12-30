@@ -2,6 +2,8 @@
 
 namespace Bherila\GenAiLaravel;
 
+use Bherila\McpLaravelBridge\Schema\SchemaTraversal;
+
 /**
  * Immutable JSON Schema descriptor used in tool definitions.
  *
@@ -114,28 +116,9 @@ final class Schema implements \JsonSerializable
      */
     public function jsonSerialize(): array
     {
-        return self::objectSafe($this->definition);
-    }
-
-    /**
-     * @param  array<string, mixed>  $definition
-     * @return array<string, mixed>
-     */
-    private static function objectSafe(array $definition): array
-    {
-        foreach ($definition as $key => $value) {
-            if (is_array($value)) {
-                $definition[$key] = self::objectSafe($value);
-            }
-        }
-
-        if (($definition['type'] ?? null) === 'object'
-            && array_key_exists('properties', $definition)
-            && $definition['properties'] === []) {
-            $definition['properties'] = new \stdClass;
-        }
-
-        return $definition;
+        // Keep the array facade at the root. Only schema-bearing positions
+        // inside it use the bridge's JSON object shorthand.
+        return (array) SchemaTraversal::normalize($this->definition);
     }
 
     /** @return array<string, string> */

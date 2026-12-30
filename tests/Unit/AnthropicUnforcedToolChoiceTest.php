@@ -5,6 +5,7 @@ namespace Bherila\GenAiLaravel\Tests\Unit;
 use Bherila\GenAiLaravel\Clients\AnthropicClient;
 use Bherila\GenAiLaravel\ContentBlock;
 use Bherila\GenAiLaravel\Exceptions\GenAiException;
+use Bherila\GenAiLaravel\PricingBook;
 use Bherila\GenAiLaravel\Schema;
 use Bherila\GenAiLaravel\ToolChoice;
 use Bherila\GenAiLaravel\ToolConfig;
@@ -108,6 +109,31 @@ class AnthropicUnforcedToolChoiceTest extends TestCase
         $this->assertSame(230, $response['usage']['input_tokens']);
         $this->assertSame(35, $response['usage']['output_tokens']);
         $this->assertSame(7, $response['usage']['cache_read_input_tokens']);
+    }
+
+    public function test_retry_pricing_uses_each_requests_prompt_including_cached_input(): void
+    {
+        $model = 'claude-sonnet-5-5';
+        $book = PricingBook::fromArray(['anthropic' => [$model => [
+            'input' => 1, 'output' => 2, 'cache_read' => 0.5,
+            'long_prompt' => ['above_tokens' => 100_000, 'input' => 3, 'output' => 4, 'cache_read' => 1],
+        ]]]);
+        $first = ['input_tokens' => 60_000, 'output_tokens' => 1000];
+        $sequence = Http::fakeSequence();
+        // First costs $0.062 in all cases. The second costs $0.063, $0.0825 or $0.227.
+        foreach ([0, 39_000, 40_000] as $read) {
+            $sequence->push($this->textResponse('Retry.', [], $first))
+                ->push($this->toolUseResponse(['input_tokens' => 61_000, 'output_tokens' => 1000, 'cache_read_input_tokens' => $read]));
+        }
+        $client = $this->client($model);
+        foreach ([0 => 0.125, 39_000 => 0.1445, 40_000 => 0.289] as $read => $expected) {
+            $response = $client->converse('', $this->messages(), $this->config(ToolChoice::any()));
+            $usage = $client->extractUsage($response);
+            $this->assertSame(123_000 + $read, $usage->totalTokens);
+            $this->assertSame($response['usage'], $usage->raw);
+            $this->assertEqualsWithDelta($expected, $book->estimateCost($usage, 'anthropic', $model), 1e-12);
+            $this->assertSame($first, $usage->requests[0]->raw);
+        }
     }
 
     public function test_a_second_plain_text_reply_is_returned_without_a_third_request(): void

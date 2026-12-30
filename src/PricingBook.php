@@ -112,6 +112,16 @@ final class PricingBook
             return null;
         }
 
+        $total = 0.0;
+        foreach ($usage->requests ?: [$usage] as $request) {
+            $total += self::requestCost($request, $price);
+        }
+
+        return $total;
+    }
+
+    private static function requestCost(Usage $usage, ModelPrice $price): float
+    {
         $price = $price->forPromptTokens(
             $usage->inputTokens + $usage->cacheReadInputTokens + $usage->cacheCreationInputTokens,
         );

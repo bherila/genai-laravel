@@ -112,11 +112,12 @@ final class IsolatedConverterTest extends TestCase
         (new IsolatedConverter)->spreadsheetToText(base64_encode('not a spreadsheet'), 'text/plain');
     }
 
-    public function test_an_oversized_document_is_refused_by_its_own_limits_inside_the_child(): void
+    public function test_an_oversized_document_is_refused_before_starting_the_child(): void
     {
-        $converter = new IsolatedConverter(limits: new ConversionLimits(maxInputBytes: 64));
+        $converter = new IsolatedConverter(limits: new ConversionLimits(maxInputBytes: 64), phpBinary: '/not-a-php-binary');
 
         $this->expectException(GenAiFileTooLargeException::class);
+        $this->expectExceptionMessage('exceeds the conversion input limit');
         $converter->spreadsheetToText($this->workbook(), self::XLSX_MIME);
     }
 

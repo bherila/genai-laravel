@@ -167,16 +167,15 @@ class AnthropicClient implements GenAiClient, HeartbeatAwareClient
     }
 
     /**
-     * Vision caps a single image at 5 MB. Documents have no separate per-file
-     * allowance — they are bounded by the 32 MB Messages API request limit, and
-     * base64 inflates bytes by a third, so 24 MB decoded is the usable ceiling.
+     * Conservative local budgets for decoded files. Base64 uses four bytes
+     * for every three decoded bytes, before JSON and the rest of the request.
      * https://platform.claude.com/docs/en/build-with-claude/pdf-support
      */
     public static function maxInlineFileBytes(string $mimeType): int
     {
         return self::isSupportedImageMimeType($mimeType)
             ? 5 * 1024 * 1024
-            : intdiv(32 * 1024 * 1024 * 3, 4);
+            : intdiv(self::maxRequestBytes() * 3, 4);
     }
 
     /**
@@ -195,8 +194,8 @@ class AnthropicClient implements GenAiClient, HeartbeatAwareClient
     }
 
     /**
-     * The Messages API caps the whole request, not each file — which is why the
-     * per-block limit above cannot be the only check.
+     * Package budget for the serialized request. The first-party Messages
+     * endpoint now accepts more, but callers size workers using this ceiling.
      * https://platform.claude.com/docs/en/api/overview
      */
     public static function maxRequestBytes(): ?int
@@ -506,10 +505,11 @@ class AnthropicClient implements GenAiClient, HeartbeatAwareClient
         $payload['messages'][] = ['role' => 'user', 'content' => [['type' => 'text', 'text' => $reminder]]];
 
         $second = $this->sendMessages($payload);
-        $second['usage'] = self::sumUsage(
+        $second['_genai_request_usage'] = [
             is_array($first['usage'] ?? null) ? $first['usage'] : [],
             is_array($second['usage'] ?? null) ? $second['usage'] : [],
-        );
+        ];
+        $second['usage'] = self::sumUsage(...$second['_genai_request_usage']);
 
         return $second;
     }
@@ -759,6 +759,20 @@ class AnthropicClient implements GenAiClient, HeartbeatAwareClient
             return Usage::empty();
         }
 
+        $parts = $response['_genai_request_usage'] ?? null;
+        $requests = is_array($parts) && count($parts) === 2 && is_array($parts[0] ?? null) && is_array($parts[1] ?? null)
+            && self::sumUsage($parts[0], $parts[1]) === $u
+            ? [self::usageFor($parts[0]), self::usageFor($parts[1])] : [];
+
+        return self::usageFor($u, $requests);
+    }
+
+    /**
+     * @param  array<string, mixed>  $u
+     * @param  list<Usage>  $requests
+     */
+    private static function usageFor(array $u, array $requests = []): Usage
+    {
         $input = (int) ($u['input_tokens'] ?? 0);
         $output = (int) ($u['output_tokens'] ?? 0);
         $cacheRead = (int) ($u['cache_read_input_tokens'] ?? 0);
@@ -771,6 +785,7 @@ class AnthropicClient implements GenAiClient, HeartbeatAwareClient
             cacheReadInputTokens: $cacheRead,
             cacheCreationInputTokens: $cacheCreate,
             raw: $u,
+            requests: $requests,
         );
     }
 

@@ -138,6 +138,12 @@ jobs:
       - name: Install dependencies
         run: composer install --prefer-dist --no-interaction
 
+      - name: Check Word rendering leaves its temporary directory empty
+        run: |
+          scratch="$(mktemp -d)"
+          TMPDIR="$scratch" php -d sys_temp_dir="$scratch" vendor/bin/phpunit tests/Unit/WordDocumentRenderingTest.php
+          rmdir "$scratch"
+
       - name: Code style (Pint)
         run: vendor/bin/pint --test -v
 

@@ -336,6 +336,22 @@ class AnthropicClientTest extends TestCase
         });
     }
 
+    public function test_tool_schema_literals_retain_json_kinds_on_the_wire(): void
+    {
+        Http::fake(['*' => Http::response($this->fakeTextResponse())]);
+        $literal = ['type' => 'object', 'properties' => [], '$ref' => 'literal'];
+        $schema = Schema::fromArray(['type' => 'object', 'properties' => [], 'default' => $literal,
+            'examples' => [$literal], 'enum' => [$literal], 'const' => $literal]);
+        $tools = new ToolConfig([new ToolDefinition('extract', 'Extract data', $schema)], ToolChoice::any());
+        $this->makeClient()->converse('', [['role' => 'user', 'content' => [ContentBlock::text('hi')]]], $tools);
+        Http::assertSent(function (Request $request) {
+            $tool = json_decode($request->body(), flags: JSON_THROW_ON_ERROR)->tools[0]->input_schema;
+
+            return $tool->properties instanceof \stdClass && $tool->default->properties === []
+                && $tool->examples[0]->properties === [] && $tool->enum[0]->properties === [] && $tool->const->properties === [];
+        });
+    }
+
     public function test_tool_config_converts_to_anthropic_format(): void
     {
         Http::fake(['*' => Http::response($this->fakeTextResponse())]);

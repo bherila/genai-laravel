@@ -3,7 +3,7 @@ name: Live smoke tests
 # Opt-in: mocked HTTP tests cannot detect a retired model ID or a wire-contract
 # change, so this job talks to the real provider APIs. It runs on a schedule and
 # on demand only, and every test skips itself when its provider's credentials
-# are not configured, so a fork without secrets sees a green, all-skipped run.
+# are not configured, so scheduled runs can cover any subset. Report missing coverage explicitly.
 on:
   schedule:
     - cron: "17 6 * * 1"
@@ -49,4 +49,26 @@ jobs:
           BEDROCK_MODEL: ${{ vars.BEDROCK_MODEL }}
           META_API_KEY: ${{ secrets.META_API_KEY }}
           META_MODEL: ${{ vars.META_MODEL }}
-        run: vendor/bin/phpunit --configuration phpunit.xml --testsuite Live
+        run: |
+          php <<'PHP'
+          <?php
+          $providers = ['gemini', 'anthropic', 'bedrock', 'meta'];
+          $selection = trim((string) getenv('GENAI_LIVE_PROVIDERS'));
+          $requested = $selection === '' ? $providers : array_map(trim(...), explode(',', $selection));
+          if (array_diff($requested, $providers)) {
+              fwrite(fopen('php://stderr', 'w'), "Unknown provider selection.\n");
+              exit(1);
+          }
+          $configured = array_filter($requested, static fn ($name) => trim((string) getenv(strtoupper($name).'_API_KEY')) !== '');
+          $missing = array_diff($requested, $configured);
+          $summary = "### Live provider coverage\n\nConfigured for this run — ".(implode(', ', $configured) ?: 'none')."\n\nMissing credentials — ".(implode(', ', $missing) ?: 'none')."\n";
+          file_put_contents(getenv('GITHUB_STEP_SUMMARY'), $summary, FILE_APPEND);
+          if ($selection !== '' && $missing) {
+              echo "::error::Missing credentials for requested providers — ".implode(', ', $missing)."\n";
+              exit(1);
+          }
+          if (!$configured) {
+              echo "::warning::No providers configured. This run cannot verify any live API.\n";
+          }
+          PHP
+          vendor/bin/phpunit --configuration phpunit.xml --testsuite Live --display-skipped

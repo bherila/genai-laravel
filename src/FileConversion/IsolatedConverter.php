@@ -129,6 +129,15 @@ final readonly class IsolatedConverter
             throw new GenAiFatalException('IsolatedConverter: input is not valid base64.');
         }
 
+        // Enforce the upload limit before copying the document to disk.
+        if (strlen($bytes) > $this->limits->maxInputBytes) {
+            throw new GenAiFileTooLargeException(
+                'IsolatedConverter: document exceeds the conversion input limit.',
+                actualBytes: strlen($bytes),
+                limitBytes: $this->limits->maxInputBytes,
+            );
+        }
+
         // The child's temp dir is a directory this process makes and removes,
         // so whatever the conversion writes there (its work dir, PhpWord's
         // and Dompdf's files) is gone even when the child is killed before

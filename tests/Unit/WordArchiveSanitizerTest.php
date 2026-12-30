@@ -430,8 +430,8 @@ class WordArchiveSanitizerTest extends TestCase
     /**
      * The MsDoc reader writes a picture to the system temp dir before it adds
      * it, so a picture it then rejects as invalid fails the read with the
-     * files already written. The files that appeared during that read are
-     * deleted, and the error does not name them.
+     * files already written. The parent removes the whole private directory
+     * and the error does not name its contents.
      */
     public function test_a_doc_that_fails_part_way_leaves_no_picture_files(): void
     {
@@ -457,43 +457,11 @@ class WordArchiveSanitizerTest extends TestCase
         }
     }
 
-    /**
-     * Only the files a `.doc`'s own pictures were written to are deleted, so
-     * a conversion in another process keeps the ones it is still reading.
-     */
-    public function test_only_the_picture_files_a_doc_draws_are_deleted(): void
+    public function test_the_word_worker_refuses_a_shared_temp_directory(): void
     {
-        $jpeg = function (): string {
-            $image = imagecreatetruecolor(4, 4);
-            $this->assertNotFalse($image);
-            ob_start();
-            imagejpeg($image);
-
-            return (string) ob_get_clean();
-        };
-        $own = (string) tempnam(sys_get_temp_dir(), 'PHPWord_MsDoc');
-        $others = (string) tempnam(sys_get_temp_dir(), 'PHPWord_MsDoc');
-        $elsewhere = sys_get_temp_dir().'/genai-elsewhere-'.bin2hex(random_bytes(4));
-        mkdir($elsewhere);
-        foreach ([$own.'.jpg', $others.'.jpg', $elsewhere.'/PHPWord_MsDocAbc123.jpg'] as $picture) {
-            file_put_contents($picture, $jpeg());
-        }
-
-        try {
-            $word = new PhpWord;
-            $section = $word->addSection();
-            $section->addImage($own.'.jpg');
-            $section->addImage($elsewhere.'/PHPWord_MsDocAbc123.jpg');
-
-            $files = (new \ReflectionMethod(WordDocumentToPdf::class, 'msDocPictureFiles'))->invoke(null, $word);
-
-            $this->assertSame([$own.'.jpg', $own], $files);
-        } finally {
-            foreach ([$own, $own.'.jpg', $others, $others.'.jpg'] as $file) {
-                @unlink($file);
-            }
-            exec('rm -rf '.escapeshellarg($elsewhere));
-        }
+        $this->expectException(GenAiFatalException::class);
+        $this->expectExceptionMessage('private worker temp directory');
+        WordDocumentToPdf::convertInWorker('', 'application/msword', new ConversionLimits);
     }
 
     /**
