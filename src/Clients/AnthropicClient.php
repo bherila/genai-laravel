@@ -167,16 +167,15 @@ class AnthropicClient implements GenAiClient, HeartbeatAwareClient
     }
 
     /**
-     * Vision caps a single image at 5 MB. Documents have no separate per-file
-     * allowance — they are bounded by the 32 MB Messages API request limit, and
-     * base64 inflates bytes by a third, so 24 MB decoded is the usable ceiling.
+     * Conservative local budgets for decoded files. Base64 uses four bytes
+     * for every three decoded bytes, before JSON and the rest of the request.
      * https://platform.claude.com/docs/en/build-with-claude/pdf-support
      */
     public static function maxInlineFileBytes(string $mimeType): int
     {
         return self::isSupportedImageMimeType($mimeType)
             ? 5 * 1024 * 1024
-            : intdiv(32 * 1024 * 1024 * 3, 4);
+            : intdiv(self::maxRequestBytes() * 3, 4);
     }
 
     /**
@@ -195,8 +194,8 @@ class AnthropicClient implements GenAiClient, HeartbeatAwareClient
     }
 
     /**
-     * The Messages API caps the whole request, not each file — which is why the
-     * per-block limit above cannot be the only check.
+     * Package budget for the serialized request. The first-party Messages
+     * endpoint now accepts more, but callers size workers using this ceiling.
      * https://platform.claude.com/docs/en/api/overview
      */
     public static function maxRequestBytes(): ?int

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Preserve literal JSON kinds in tool schemas, including queued claim, renewal and completion. Existing records keep their stored JSON. A corrected literal can require a new idempotency key.
+- Price separate Anthropic tool attempts at their individual prompt tiers while keeping aggregate usage.
+- Legacy Word `.doc` now requires `symfony/process`, PHP CLI and POSIX isolation. Other Word conversions restore host style and media state. The supported optional dependency minimums are Dompdf 3.1.6 and PhpSpreadsheet 5.10.
+- Report actual provider coverage in the opt-in workflow and check a tool-result round trip for each selected provider.
+
 ## 0.4.3 — 2026-12-22
 
 - `GeminiClient::extractUsage()` counts thinking tokens (`thoughtsTokenCount`) in `outputTokens`.

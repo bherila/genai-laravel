@@ -121,9 +121,28 @@ class ProviderSmokeTest extends TestCase
      */
     public function test_meta_serves_a_forced_tool_call_and_closes_the_loop(): void
     {
-        $client = $this->meta();
+        $this->assertToolRoundTrip($this->meta());
+    }
+
+    public function test_gemini_tool_round_trip(): void
+    {
+        $this->assertToolRoundTrip($this->gemini());
+    }
+
+    public function test_anthropic_tool_round_trip(): void
+    {
+        $this->assertToolRoundTrip($this->anthropic());
+    }
+
+    public function test_bedrock_tool_round_trip(): void
+    {
+        $this->assertToolRoundTrip($this->bedrock());
+    }
+
+    private function assertToolRoundTrip(GenAiClient $client): void
+    {
         $tools = [new ToolDefinition('get_weather', 'Current weather for a city', Schema::object(['city' => Schema::string()], ['city']))];
-        $messages = [['role' => 'user', 'content' => [ContentBlock::text('What is the weather in Boston?')]]];
+        $messages = [['role' => 'user', 'content' => [ContentBlock::text('What is the weather in Boston? Use get_weather, then report the temperature in Celsius using digits.')]]];
 
         $response = GenAiRequest::with($client)->messages($messages)->tools(new ToolConfig($tools, ToolChoice::tool('get_weather')))->generate();
         $call = $response->toolCallByName('get_weather');

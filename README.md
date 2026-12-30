@@ -427,6 +427,10 @@ The three input buckets are non-overlapping (the Gemini adapter subtracts
 `cachedContentTokenCount` from `promptTokenCount` to match Anthropic/Bedrock
 semantics), so summing them gives total input work billed.
 
+For a two-request Anthropic tool retry, `Usage` still contains summed token counts.
+`Usage::$requests` holds the individual turns and `PricingBook::estimateCost()`
+selects a long-prompt tier separately for each billable request.
+
 ## Retry behaviour
 
 All providers retry transient failures transparently. `429` honors the
@@ -634,6 +638,17 @@ back to a clear `GenAiFatalException` telling the caller what to install.
 - 📊 Spreadsheet → text requires `phpoffice/phpspreadsheet`. Install with
   `composer require phpoffice/phpspreadsheet:^5.10`.
 
+### Live provider verification
+
+The scheduled live workflow exercises providers configured in GitHub's
+`live-smoke-tests` environment. Its summary lists the selected providers and
+missing credentials. A fully skipped run provides no live evidence. For an
+explicit check, dispatch **Live smoke tests** with a comma-separated provider
+selection. Missing credentials for a named provider fail that run. The Bedrock
+suite includes six small documents across two user messages. The local count
+follows [AWS's message limits](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Message.html)
+until a live document-count validation response establishes otherwise.
+
 ### Size limits
 
 The limits differ by capability, not just by provider, so they are exposed as
@@ -655,6 +670,11 @@ truncated, with the marker saying where extraction stopped, instead of being
 built in full and then rejected. The accounting is deliberately conservative, so
 a very large extract may be cut shorter than strictly necessary; lower
 `max_output_bytes` if you would rather choose the size yourself.
+
+The Anthropic client keeps conservative budgets of 32 MiB per request, 24 MiB per
+inline document and 5 MiB per decoded image. The [direct Messages API](https://platform.claude.com/docs/en/api/overview)
+allows larger requests. The [Files API](https://platform.claude.com/docs/en/build-with-claude/files)
+keeps supporting the beta header used by this client.
 
 Per-file limits are expressed in **decoded** bytes; `maxRequestBytes()` measures
 the finished serialized payload, because a file can sit under its own limit and
@@ -1018,7 +1038,7 @@ repository because no user account credentials are available to its test suite.
 | Max inline file (decoded) | 15 MB | 4.5 MB doc / 3.75 MB image | 24 MB doc / 5 MB image | 37.5 MB |
 | Max uploaded file | 2 GB | n/a | 500 MB | 1 GiB |
 | Blocks per message | unlimited | 5 documents / 20 images | unlimited | 50 images per request |
-| Whole-request ceiling | 20 MB (package policy) | — | 32 MB | — |
+| Whole-request ceiling | 20 MB (package policy) | — | 32 MB (package policy) | — |
 | System prompts | ✅ | ✅ | ✅ | ✅ |
 | `listModels()` | ✅ | ✅ (control-plane) | ✅ | ✅ |
 | `checkCredentials()` | ✅ | ✅ | ✅ | ✅ |
