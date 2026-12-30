@@ -1113,8 +1113,18 @@ back. Passing an explicit number still wins. Reading the property back can now
 return `null`, so code that did arithmetic on `$options->maxAttempts` needs to
 resolve it first.
 
-A queued tool's `input_schema` must now be a valid Draft 2020-12 object schema,
-rejecting earlier rather than differently.
+A queued tool's `input_schema` must be a valid Draft 2020-12 object schema.
+Keep queued schemas self-contained. Actual `$ref`, `$dynamicRef` and `$recursiveRef`
+keywords are refused even for local fragments. No external resolution is needed.
+Keys with those names in literal `const`, `default`, `examples` or `enum` data are allowed.
+
+`Schema::toArray()` and the public queue model's array cast are unchanged.
+Wire serialization normalizes schema maps only. In literals, use `new stdClass`
+for an empty object and `[]` for an empty list. Claim, renewal and completion use
+the JSON kinds stored on enqueue. An object accidentally written by an older
+serializer stays an object. No rows or hashes are rewritten. Reusing an enqueue
+key with a corrected literal kind can return 409. Check the prior work before
+issuing a new request with a new key.
 
 ## Upgrading from 0.1.0
 

@@ -86,6 +86,23 @@ final class McpSubmissionSchemaTest extends TestCase
         ])->jsonSerialize());
     }
 
+    public function test_schema_positions_still_reject_all_references_including_local_ones(): void
+    {
+        foreach ([
+            ['allOf' => [['$ref' => '#/$defs/local']]],
+            ['$defs' => ['nested' => (object) ['$dynamicRef' => 'https://example.invalid/schema']]],
+            ['properties' => ['child' => ['items' => ['$recursiveRef' => 'file:///synthetic-schema']]]],
+            ['if' => ['not' => ['$ref' => null]]],
+        ] as $fragment) {
+            try {
+                $this->schemas()->assertPortable(['type' => 'object'] + $fragment);
+                $this->fail('Expected a portable schema reference refusal.');
+            } catch (McpQueueException $exception) {
+                $this->assertStringContainsString('references are not supported', $exception->getMessage());
+            }
+        }
+    }
+
     private function schemas(): SubmissionSchema
     {
         return $this->app->make(SubmissionSchema::class);

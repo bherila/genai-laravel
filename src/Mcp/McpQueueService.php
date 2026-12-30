@@ -16,6 +16,7 @@ use Bherila\GenAiLaravel\Mcp\Models\McpClaimReceipt;
 use Bherila\GenAiLaravel\Mcp\Models\McpDelivery;
 use Bherila\GenAiLaravel\Mcp\Models\McpMailbox;
 use Bherila\GenAiLaravel\Mcp\Models\McpRequest;
+use Bherila\McpLaravelBridge\Json;
 use Bherila\McpLaravelBridge\Schema\SchemaTraversal;
 use Illuminate\Database\DatabaseManager;
 use Illuminate\Database\DetectsConcurrencyErrors;
@@ -385,7 +386,7 @@ final readonly class McpQueueService
                 throw new McpQueueException('Request was already completed with different data.', 409);
             }
             $this->assertLiveLease($request, $context, $leaseToken);
-            $this->schemas->validate($response, $request->payload);
+            $this->schemas->validate($response, $this->executionPayload($request));
             $receiptId = (string) Str::uuid();
             $result = ['text' => $response['text'], 'tool_calls' => $response['tool_calls']];
             $executor = $this->sanitizeExecutor($executor);
@@ -704,15 +705,34 @@ final readonly class McpQueueService
         }
     }
 
+    /**
+     * The public Eloquent array cast collapses {} into []. Read only the
+     * tool definitions with JSON kinds intact for both claim and completion.
+     * Never rewrite a stored request or change its idempotency hash here.
+     *
+     * @return array<string, mixed>
+     */
+    private function executionPayload(McpRequest $request): array
+    {
+        $payload = $request->payload;
+        if ($payload['tools'] !== []) {
+            $stored = json_decode($request->getRawOriginal('payload'), false, 512, JSON_THROW_ON_ERROR);
+            $payload['tools'] = Json::preserveShape($stored->tools);
+        }
+
+        return $payload;
+    }
+
     /** @return array<string, mixed> */
     private function envelope(McpRequest $request, string $plain): array
     {
         $expires = $request->lease_expires_at;
+        $payload = $this->executionPayload($request);
 
         $envelope = ['empty' => false, 'request' => [
             'id' => $request->id, 'queue' => $request->queue, 'attempt' => $request->attempt_count,
             'lease_token' => $plain, 'lease_expires_at' => $expires->toIso8601String(),
-            'input' => ['system' => $request->payload['system'], 'messages' => $this->wireMessages($request->payload['messages'])],
+            'input' => ['system' => $payload['system'], 'messages' => $this->wireMessages($payload['messages'])],
             'attachments' => $request->attachments->map(fn (McpAttachment $attachment): array => [
                 'id' => $attachment->id, 'name' => $attachment->name, 'mime_type' => $attachment->mime_type,
                 'size' => $attachment->size, 'sha256' => $attachment->sha256,
@@ -720,13 +740,12 @@ final readonly class McpQueueService
                     'requestId' => $request->id, 'attachmentId' => $attachment->id, 'attempt' => $request->attempt_count,
                 ]),
             ])->values()->all(),
-            // The database array cast loses empty schema-object kinds. Restore the
-            // schema wire form only at this boundary, preserving durable payloads.
+            // Older payloads can still have [] in schema map positions.
             'tools' => array_map(static fn (array $tool): array => array_replace($tool, [
                 'input_schema' => SchemaTraversal::normalize($tool['input_schema']),
-            ]), $request->payload['tools']),
-            'tool_choice' => $request->payload['tool_choice'],
-            'submission_schema' => $this->schemas->forPayload($request->payload),
+            ]), $payload['tools']),
+            'tool_choice' => $payload['tool_choice'],
+            'submission_schema' => $this->schemas->forPayload($payload),
         ]];
         if (strlen(json_encode($envelope, JSON_THROW_ON_ERROR)) > (int) config('genai.mcp.limits.max_claim_json_bytes', 3145728)) {
             throw new McpQueueException('Claim envelope exceeds the configured limit.', 413);

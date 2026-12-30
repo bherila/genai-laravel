@@ -695,15 +695,15 @@ final class McpQueueServiceTest extends TestCase
     {
         $client = $this->app->make(McpClientFactory::class)->forMailbox($this->mailbox());
         $private = 'SYNTHETIC_PRIVATE_DELIVERY_REFERENCE';
+        $schema = Schema::fromArray([
+            'type' => 'object', 'properties' => [],
+            'default' => ['type' => 'object', 'properties' => [], '$ref' => 'literal'],
+            'examples' => [new \stdClass, [], ['$dynamicRef' => 'literal']],
+            'const' => new \stdClass,
+        ]);
         $pending = GenAiRequest::with($client)->prompt('Return one empty record.')
-            ->tools(new ToolConfig([new ToolDefinition('record', 'Record fields', Schema::object([]))], ToolChoice::any()))
+            ->tools(new ToolConfig([new ToolDefinition('record', 'Record fields', $schema)], ToolChoice::any()))
             ->enqueue(new EnqueueOptions(metadata: ['callback_ref' => $private]));
-        // Prepare a persisted schema literal independently of Schema's existing
-        // enqueue serializer: the claim boundary must not reinterpret literal data.
-        $stored = McpRequest::query()->findOrFail($pending->id);
-        $payload = $stored->payload;
-        $payload['tools'][0]['input_schema']['default'] = ['type' => 'object', 'properties' => []];
-        $stored->update(['payload' => $payload]);
         $status = $this->mcpToolCall('genai_queue_status', [])->assertOk();
         $headers = [
             'Accept' => 'application/json, text/event-stream', 'Authorization' => 'Bearer test-token',
@@ -740,7 +740,16 @@ final class McpQueueServiceTest extends TestCase
         $token = $claim->request->lease_token;
         $renewed = $assertOutput('renew_genai_lease', $this->mcpToolCall('renew_genai_lease', ['request_id' => $pending->id, 'lease_token' => $token]));
         $this->assertEquals(new \stdClass, $renewed->request->tools[0]->input_schema->properties);
-        $this->assertSame([], $renewed->request->tools[0]->input_schema->default->properties);
+        foreach ([$claim, $renewed] as $response) {
+            $submitted = $response->request->submission_schema->properties->tool_calls->items->oneOf[0]->properties->input;
+            foreach ([$response->request->tools[0]->input_schema, $submitted] as $wire) {
+                $this->assertSame([], $wire->default->properties);
+                $this->assertSame('literal', $wire->default->{'$ref'});
+                $this->assertEquals(new \stdClass, $wire->examples[0]);
+                $this->assertSame([], $wire->examples[1]);
+                $this->assertEquals(new \stdClass, $wire->const);
+            }
+        }
         $this->assertSame([], McpRequest::query()->findOrFail($pending->id)->payload['tools'][0]['input_schema']['properties']);
         $receipt = $assertOutput('complete_genai_request', $this->mcpToolCall('complete_genai_request', [
             'request_id' => $pending->id, 'lease_token' => $token,
@@ -911,6 +920,29 @@ final class McpQueueServiceTest extends TestCase
             $first->json('result.structuredContent.receipt_id'),
             $replay->json('result.structuredContent.receipt_id'),
         );
+    }
+
+    public function test_rest_and_enqueue_identity_preserve_schema_literal_kinds(): void
+    {
+        $client = $this->app->make(McpClientFactory::class)->forMailbox($this->mailbox());
+        $enqueue = static fn (mixed $properties) => GenAiRequest::with($client)->prompt('Record')
+            ->tools(new ToolConfig([new ToolDefinition('record', 'Record', Schema::fromArray([
+                'type' => 'object', 'default' => ['type' => 'object', 'properties' => $properties, '$ref' => 'literal'],
+            ]))], ToolChoice::any()))
+            ->enqueue(new EnqueueOptions(idempotencyKey: 'schema:1'));
+        $pending = $enqueue([]);
+        $this->assertSame($pending->id, $enqueue([])->id);
+        $claim = $this->postJson('/genai/mcp/v1/claims', [], ['Idempotency-Key' => 'literal'])->assertOk();
+        $request = json_decode((string) $claim->getContent(), flags: JSON_THROW_ON_ERROR)->request;
+        $this->assertSame([], $request->tools[0]->input_schema->default->properties);
+        $this->assertSame([], $request->submission_schema->properties->tool_calls->items->oneOf[0]->properties->input->default->properties);
+
+        try {
+            $enqueue(new \stdClass);
+            $this->fail('A different literal kind must not replay under the same key.');
+        } catch (McpQueueException $exception) {
+            $this->assertSame(409, $exception->httpStatus);
+        }
     }
 
     public function test_enqueue_idempotency_ignores_nested_metadata_member_order(): void
